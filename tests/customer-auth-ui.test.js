@@ -23,5 +23,22 @@ test('customer portal keeps invitation acceptance tied to authenticated session'
 test('customer portal clearly labels the authenticated workspace data as preview', async () => {
   const app = await fs.readFile(new URL('../public/customer/app.js', import.meta.url), 'utf8');
   assert.match(app, /illustrative sample content/i);
-  assert.match(app, /Google sign-in will be added in the next authentication slice/i);
+  assert.match(app, /verified Google email/i);
+});
+
+
+test('customer portal exposes Google sign-in and communicates account linking', async () => {
+  const app = await fs.readFile(new URL('../public/customer/app.js', import.meta.url), 'utf8');
+  const server = await fs.readFile(new URL('../src/server.js', import.meta.url), 'utf8');
+  assert.match(app, /googleHref/);
+  assert.match(app, /verified Google email/i);
+  assert.match(server, /\/api\/auth\/google\/callback/);
+  assert.match(server, /openid email profile/);
+});
+
+ 
+test('Google sign-in preserves organization invitation tokens across OAuth', async () => {
+  const app = await fs.readFile(new URL('../public/customer/app.js', import.meta.url), 'utf8');
+  assert.match(app, /googleHref=invite&&inviteToken\?/);
+  assert.match(app, /api\/auth\/google\?invite=/);
 });

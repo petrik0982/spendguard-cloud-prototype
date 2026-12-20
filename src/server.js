@@ -13,6 +13,107 @@ const SESSION_SECRET = process.env.SESSION_SECRET || '';
 if (SESSION_SECRET.length < 32) throw new Error('SESSION_SECRET must be at least 32 characters');
 const loginRateLimiter = createLoginRateLimiter();
 
+const GOOGLE_JWKS_URL='https://www.googleapis.com/oauth2/v3/certs';
+let googleJwksCache={keys:[],expiresAt:0};
+function googleRedirectUri(){
+  const configured=process.env.GOOGLE_REDIRECT_URI;
+  const value=configured || (process.env.PUBLIC_APP_URL ? new URL('/api/auth/google/callback',process.env.PUBLIC_APP_URL).toString() : '');
+  if(!value) throw new Error('Google OAuth redirect URI is not configured');
+  const parsed=new URL(value);
+  if(process.env.NODE_ENV==='production' && parsed.protocol!=='https:') throw new Error('Google OAuth requires HTTPS in production');
+  return parsed.toString();
+}
+function signedOAuthState(value){
+  const payload=Buffer.from(JSON.stringify(value)).toString('base64url');
+  const signature=crypto.createHmac('sha256',SESSION_SECRET).update(payload).digest('base64url');
+  return payload+'.'+signature;
+}
+function readOAuthState(value){
+  if(typeof value!=='string') return null;
+  const [payload,signature,...extra]=value.split('.');
+  if(!payload||!signature||extra.length) return null;
+  const expected=crypto.createHmac('sha256',SESSION_SECRET).update(payload).digest('base64url');
+  if(!safeEqual(signature,expected)) return null;
+  try { const data=JSON.parse(Buffer.from(payload,'base64url').toString('utf8')); return data.exp>Date.now()?data:null; } catch { return null; }
+}
+function oauthStateCookie(value,maxAge){
+  return 'sg_google_state='+encodeURIComponent(value)+'; HttpOnly; SameSite=Lax; Path=/api/auth/google; Max-Age='+maxAge+(process.env.NODE_ENV==='production'?'; Secure':'');
+}
+async function googleJwks(forceRefresh=false){
+  if(!forceRefresh && googleJwksCache.expiresAt>Date.now() && googleJwksCache.keys.length) return googleJwksCache.keys;
+  const response=await fetch(GOOGLE_JWKS_URL,{signal:AbortSignal.timeout(5000)});
+  if(!response.ok) throw new Error('Google signing keys unavailable');
+  const data=await response.json();
+  const cacheControl=response.headers.get('cache-control')||'';
+  const maxAge=Number(cacheControl.match(/max-age=(\d+)/i)?.[1]||3600);
+  googleJwksCache={keys:data.keys||[],expiresAt:Date.now()+Math.min(maxAge,86400)*1000};
+  return googleJwksCache.keys;
+}
+async function verifyGoogleIdToken(idToken,expectedNonce){
+  if(typeof idToken!=='string') throw new Error('Google identity token missing');
+  const parts=idToken.split('.');
+  if(parts.length!==3) throw new Error('Malformed Google identity token');
+  let header,claims;
+  try { header=JSON.parse(Buffer.from(parts[0],'base64url').toString('utf8')); claims=JSON.parse(Buffer.from(parts[1],'base64url').toString('utf8')); }
+  catch { throw new Error('Malformed Google identity token'); }
+  if(header.alg!=='RS256'||typeof header.kid!=='string') throw new Error('Unsupported Google identity token signature');
+  let keys=await googleJwks(), jwk=keys.find(key=>key.kid===header.kid&&key.kty==='RSA'&&key.use==='sig');
+  if(!jwk) { keys=await googleJwks(true); jwk=keys.find(key=>key.kid===header.kid&&key.kty==='RSA'&&key.use==='sig'); }
+  if(!jwk) throw new Error('Unknown Google signing key');
+  const publicKey=crypto.createPublicKey({key:jwk,format:'jwk'});
+  const signed=Buffer.from(parts[0]+'.'+parts[1]);
+  const signature=Buffer.from(parts[2],'base64url');
+  if(!crypto.verify('RSA-SHA256',signed,publicKey,signature)) throw new Error('Invalid Google identity token signature');
+  const audience=claims.aud;
+  const audienceValid=Array.isArray(audience)?audience.includes(process.env.GOOGLE_CLIENT_ID):audience===process.env.GOOGLE_CLIENT_ID;
+  if(!['accounts.google.com','https://accounts.google.com'].includes(claims.iss)||!audienceValid||(claims.azp&&claims.azp!==process.env.GOOGLE_CLIENT_ID)) throw new Error('Google identity token issuer or audience mismatch');
+  const now=Math.floor(Date.now()/1000);
+  if(!Number.isFinite(claims.exp)||claims.exp<=now||!Number.isFinite(claims.iat)||claims.iat>now+60||claims.iat<now-3600) throw new Error('Google identity token has expired or invalid timestamps');
+  if(claims.nonce!==expectedNonce||typeof claims.sub!=='string'||!claims.sub||typeof claims.email!=='string'||claims.email.length>254||claims.email_verified!==true) throw new Error('Google account email is not verified or OAuth nonce is invalid');
+  return {sub:claims.sub,email:claims.email.trim().toLowerCase()};
+}
+function redirectCustomer(res,query){
+  const target=new URL('/customer/',process.env.PUBLIC_APP_URL||'https://localhost');
+  for(const [key,value] of Object.entries(query)) if(value) target.searchParams.set(key,value);
+  res.writeHead(302,{'location':target.toString(),'cache-control':'no-store'});
+  res.end();
+}
+async function completeGoogleLogin(identity,res,inviteToken=null){
+  const client=await pool.connect();
+  const session=crypto.randomBytes(32).toString('base64url');
+  try {
+    await client.query('BEGIN');
+    let found=await client.query(`SELECT u.id,u.email,u.role FROM oauth_identities oi JOIN users u ON u.id=oi.user_id WHERE oi.provider='google' AND oi.provider_user_id=$1 FOR UPDATE OF u`,[identity.sub]);
+    let user=found.rows[0];
+    if(!user){
+      const byEmail=await client.query('SELECT id,email,role,email_verified FROM users WHERE lower(email)=lower($1) FOR UPDATE',[identity.email]);
+      if(byEmail.rowCount){
+        const existing=byEmail.rows[0];
+        if(!existing.email_verified||existing.role==='platform_admin') throw new Error('This email is already registered. Sign in with your existing credentials first.');
+        user=existing;
+      } else {
+        const userId=crypto.randomUUID(), orgId=crypto.randomUUID();
+        const unusablePassword=await hashPassword(crypto.randomBytes(48).toString('base64url'));
+        await client.query("INSERT INTO users(id,email,password_hash,role,email_verified) VALUES($1,$2,$3,'member',true)",[userId,identity.email,unusablePassword]);
+        const orgName=(identity.email.split('@')[0].slice(0,90)||'New')+"'s workspace";
+        await client.query('INSERT INTO orgs(id,name,owner_id) VALUES($1,$2,$3)',[orgId,orgName,userId]);
+        await client.query("INSERT INTO memberships(org_id,user_id,role) VALUES($1,$2,'owner')",[orgId,userId]);
+        await client.query('INSERT INTO audit(org_id,actor_id,action,target_type,target_id,details) VALUES($1,$2,$3,$4,$5,$6)',[orgId,userId,'organization.created','organization',orgId,JSON.stringify({name:orgName,source:'google_oauth_registration'})]);
+        user={id:userId,email:identity.email,role:'member'};
+      }
+      await client.query("INSERT INTO oauth_identities(provider,provider_user_id,user_id) VALUES('google',$1,$2)",[identity.sub,user.id]);
+    }
+    await client.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'12 hours\')',[tokenHash(session),user.id]);
+    await client.query('COMMIT');
+  } catch(e) { await client.query('ROLLBACK'); throw e; }
+  finally { client.release(); }
+  const cookies=[`sg_session=${encodeURIComponent(session)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${process.env.NODE_ENV==='production'?'; Secure':''}`,oauthStateCookie('',0)];
+  const destination=new URL('/customer/',process.env.PUBLIC_APP_URL||'https://localhost');destination.searchParams.set('google','success');if(inviteToken)destination.searchParams.set('invite',inviteToken);
+  res.writeHead(302,{'location':destination.toString(),'set-cookie':cookies,'cache-control':'no-store'});
+  res.end();
+}
+
+
 const json = (res, status, data) => { res.writeHead(status, {'content-type':'application/json; charset=utf-8','cache-control':'no-store'}); res.end(JSON.stringify(data)); };
 const parseCookies = s => Object.fromEntries((s || '').split(';').map(x => x.trim()).filter(Boolean).map(x => { const i = x.indexOf('='); return i < 0 ? null : [x.slice(0, i), decodeURIComponent(x.slice(i + 1))]; }).filter(Boolean));
 async function body(req) {
@@ -72,6 +173,53 @@ async function route(req,res) {
   const p=url.pathname, method=req.method;
   if(method==='GET' && p==='/healthz') return json(res,200,{ok:true,service:'spendguard-cloud',mode:'demo'});
   if(method==='GET' && staticFile(res,p)) return;
+
+  if(method==='GET' && p==='/api/auth/google') {
+    if(!process.env.GOOGLE_CLIENT_ID||!process.env.GOOGLE_CLIENT_SECRET||!process.env.PUBLIC_APP_URL) return redirectCustomer(res,{google_error:'unavailable'});
+    let redirectUri;
+    try { redirectUri=googleRedirectUri(); } catch { return redirectCustomer(res,{google_error:'configuration'}); }
+    const state=crypto.randomBytes(32).toString('base64url'), nonce=crypto.randomBytes(32).toString('base64url');
+    const codeVerifier=crypto.randomBytes(32).toString('base64url');
+    const codeChallenge=crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+    const invite=url.searchParams.get('invite');
+    const cookie=signedOAuthState({state,nonce,codeVerifier,invite:invite&&invite.length<=128?invite:null,exp:Date.now()+10*60*1000});
+    const authorization=new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    authorization.searchParams.set('client_id',process.env.GOOGLE_CLIENT_ID);
+    authorization.searchParams.set('redirect_uri',redirectUri);
+    authorization.searchParams.set('response_type','code');
+    authorization.searchParams.set('scope','openid email profile');
+    authorization.searchParams.set('state',state);
+    authorization.searchParams.set('nonce',nonce);
+    authorization.searchParams.set('code_challenge',codeChallenge);
+    authorization.searchParams.set('code_challenge_method','S256');
+    authorization.searchParams.set('prompt','select_account');
+    res.writeHead(302,{'location':authorization.toString(),'set-cookie':oauthStateCookie(cookie,600),'cache-control':'no-store'});return res.end();
+  }
+  if(method==='GET' && p==='/api/auth/google/callback') {
+    const stateCookie=parseCookies(req.headers.cookie).sg_google_state;
+    const stateData=readOAuthState(stateCookie);
+    const clearState=oauthStateCookie('',0);
+    const callbackState=url.searchParams.get('state');
+    if(!stateData||!callbackState||!safeEqual(stateData.state,callbackState)||url.searchParams.has('error')) {
+      res.setHeader('set-cookie',clearState);return redirectCustomer(res,{google_error:'cancelled'});
+    }
+    try {
+      if(!process.env.GOOGLE_CLIENT_ID||!process.env.GOOGLE_CLIENT_SECRET) throw new Error('Google OAuth is not configured');
+      const code=url.searchParams.get('code');if(!code||code.length>4096) throw new Error('Authorization code missing');
+      const redirectUri=googleRedirectUri();
+      const tokenResponse=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({code,client_id:process.env.GOOGLE_CLIENT_ID,client_secret:process.env.GOOGLE_CLIENT_SECRET,redirect_uri:redirectUri,grant_type:'authorization_code',code_verifier:stateData.codeVerifier}),signal:AbortSignal.timeout(10000)});
+      if(!tokenResponse.ok) throw new Error('Google token exchange failed');
+      const tokenData=await tokenResponse.json();
+      const identity=await verifyGoogleIdToken(tokenData.id_token,stateData.nonce);
+      const inviteToken=typeof stateData.invite==='string'&&stateData.invite.length<=128?stateData.invite:null;
+      await completeGoogleLogin(identity,res,inviteToken);
+      return;
+    } catch(error) {
+      console.error('Google OAuth callback failed:',error.message);
+      res.setHeader('set-cookie',clearState);
+      return redirectCustomer(res,{google_error:'failed'});
+    }
+  }
   if(method==='POST' && p==='/api/auth/register') {
     const b=await body(req), email=requireText(b.email,254).toLowerCase();
     const password=String(b.password||''), organizationName=requireText(b.organization_name,120);
