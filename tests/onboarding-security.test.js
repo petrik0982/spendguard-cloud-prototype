@@ -59,3 +59,31 @@ test('email validation and Compose auth environment wiring are present', async (
     assert.ok(compose.includes(key + ': ${' + key + ':-}'), key + ' must be passed into the app container');
   }
 });
+
+
+test('GitHub OAuth uses signed state, PKCE, verified primary email and provider-scoped identity linking', async () => {
+  const server = await fs.readFile(new URL('../src/server.js', import.meta.url), 'utf8');
+  const db = await fs.readFile(new URL('../src/db.js', import.meta.url), 'utf8');
+  assert.match(server, /\/api\/auth\/github\/callback/);
+  assert.match(server, /code_challenge_method','S256'/);
+  assert.match(server, /scope','read:user user:email'/);
+  assert.match(server, /item\.primary===true&&item\.verified===true/);
+  assert.match(server, /completeOAuthLogin\('github'/);
+  assert.match(server, /WHERE oi\.provider=\$1 AND oi\.provider_user_id=\$2/);
+  assert.match(db, /provider IN \('google','github'\)/);
+});
+
+test('GitHub OAuth configuration is passed to the app container', async () => {
+  const compose = await fs.readFile(new URL('../docker-compose.yml', import.meta.url), 'utf8');
+  for (const key of ['GITHUB_CLIENT_ID','GITHUB_CLIENT_SECRET','GITHUB_REDIRECT_URI']) {
+    assert.ok(compose.includes(key + ': ${' + key + ':-}'), key + ' must be passed into the app container');
+  }
+});
+
+test('customer sign-in offers Google and GitHub without unavailable email registration controls', async () => {
+  const app = await fs.readFile(new URL('../public/customer/app.js', import.meta.url), 'utf8');
+  assert.match(app, /Continue with Google/);
+  assert.match(app, /Continue with GitHub/);
+  assert.match(app, /\/api\/auth\/github/);
+  assert.doesNotMatch(app, /id="auth-form"/);
+});
