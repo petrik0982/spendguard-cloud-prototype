@@ -39,8 +39,8 @@ function readOAuthState(value){
 function oauthStateCookie(value,maxAge){
   return 'sg_google_state='+encodeURIComponent(value)+'; HttpOnly; SameSite=Lax; Path=/api/auth/google; Max-Age='+maxAge+(process.env.NODE_ENV==='production'?'; Secure':'');
 }
-async function googleJwks(){
-  if(googleJwksCache.expiresAt>Date.now() && googleJwksCache.keys.length) return googleJwksCache.keys;
+async function googleJwks(forceRefresh=false){
+  if(!forceRefresh && googleJwksCache.expiresAt>Date.now() && googleJwksCache.keys.length) return googleJwksCache.keys;
   const response=await fetch(GOOGLE_JWKS_URL,{signal:AbortSignal.timeout(5000)});
   if(!response.ok) throw new Error('Google signing keys unavailable');
   const data=await response.json();
@@ -57,15 +57,16 @@ async function verifyGoogleIdToken(idToken,expectedNonce){
   try { header=JSON.parse(Buffer.from(parts[0],'base64url').toString('utf8')); claims=JSON.parse(Buffer.from(parts[1],'base64url').toString('utf8')); }
   catch { throw new Error('Malformed Google identity token'); }
   if(header.alg!=='RS256'||typeof header.kid!=='string') throw new Error('Unsupported Google identity token signature');
-  const keys=await googleJwks(), jwk=keys.find(key=>key.kid===header.kid&&key.kty==='RSA'&&key.use==='sig');
-  if(!jwk) { googleJwksCache.expiresAt=0; throw new Error('Unknown Google signing key'); }
+  let keys=await googleJwks(), jwk=keys.find(key=>key.kid===header.kid&&key.kty==='RSA'&&key.use==='sig');
+  if(!jwk) { keys=await googleJwks(true); jwk=keys.find(key=>key.kid===header.kid&&key.kty==='RSA'&&key.use==='sig'); }
+  if(!jwk) throw new Error('Unknown Google signing key');
   const publicKey=crypto.createPublicKey({key:jwk,format:'jwk'});
   const signed=Buffer.from(parts[0]+'.'+parts[1]);
   const signature=Buffer.from(parts[2],'base64url');
   if(!crypto.verify('RSA-SHA256',signed,publicKey,signature)) throw new Error('Invalid Google identity token signature');
   const audience=claims.aud;
   const audienceValid=Array.isArray(audience)?audience.includes(process.env.GOOGLE_CLIENT_ID):audience===process.env.GOOGLE_CLIENT_ID;
-  if(!['accounts.google.com','https://accounts.google.com'].includes(claims.iss)||!audienceValid) throw new Error('Google identity token issuer or audience mismatch');
+  if(!['accounts.google.com','https://accounts.google.com'].includes(claims.iss)||!audienceValid||(Array.isArray(audience)&&claims.azp!==process.env.GOOGLE_CLIENT_ID)) throw new Error('Google identity token issuer or audience mismatch');
   const now=Math.floor(Date.now()/1000);
   if(!Number.isFinite(claims.exp)||claims.exp<=now||!Number.isFinite(claims.iat)||claims.iat>now+60||claims.iat<now-3600) throw new Error('Google identity token has expired or invalid timestamps');
   if(claims.nonce!==expectedNonce||typeof claims.sub!=='string'||!claims.sub||typeof claims.email!=='string'||claims.email.length>254||claims.email_verified!==true) throw new Error('Google account email is not verified or OAuth nonce is invalid');
@@ -178,8 +179,10 @@ async function route(req,res) {
     let redirectUri;
     try { redirectUri=googleRedirectUri(); } catch { return redirectCustomer(res,{google_error:'configuration'}); }
     const state=crypto.randomBytes(32).toString('base64url'), nonce=crypto.randomBytes(32).toString('base64url');
+    const codeVerifier=crypto.randomBytes(32).toString('base64url');
+    const codeChallenge=crypto.createHash('sha256').update(codeVerifier).digest('base64url');
     const invite=url.searchParams.get('invite');
-    const cookie=signedOAuthState({state,nonce,invite:invite&&invite.length<=128?invite:null,exp:Date.now()+10*60*1000});
+    const cookie=signedOAuthState({state,nonce,codeVerifier,invite:invite&&invite.length<=128?invite:null,exp:Date.now()+10*60*1000});
     const authorization=new URL('https://accounts.google.com/o/oauth2/v2/auth');
     authorization.searchParams.set('client_id',process.env.GOOGLE_CLIENT_ID);
     authorization.searchParams.set('redirect_uri',redirectUri);
@@ -187,6 +190,8 @@ async function route(req,res) {
     authorization.searchParams.set('scope','openid email profile');
     authorization.searchParams.set('state',state);
     authorization.searchParams.set('nonce',nonce);
+    authorization.searchParams.set('code_challenge',codeChallenge);
+    authorization.searchParams.set('code_challenge_method','S256');
     authorization.searchParams.set('prompt','select_account');
     res.writeHead(302,{'location':authorization.toString(),'set-cookie':oauthStateCookie(cookie,600),'cache-control':'no-store'});return res.end();
   }
@@ -202,7 +207,7 @@ async function route(req,res) {
       if(!process.env.GOOGLE_CLIENT_ID||!process.env.GOOGLE_CLIENT_SECRET) throw new Error('Google OAuth is not configured');
       const code=url.searchParams.get('code');if(!code||code.length>4096) throw new Error('Authorization code missing');
       const redirectUri=googleRedirectUri();
-      const tokenResponse=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({code,client_id:process.env.GOOGLE_CLIENT_ID,client_secret:process.env.GOOGLE_CLIENT_SECRET,redirect_uri:redirectUri,grant_type:'authorization_code'}),signal:AbortSignal.timeout(10000)});
+      const tokenResponse=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({code,client_id:process.env.GOOGLE_CLIENT_ID,client_secret:process.env.GOOGLE_CLIENT_SECRET,redirect_uri:redirectUri,grant_type:'authorization_code',code_verifier:stateData.codeVerifier}),signal:AbortSignal.timeout(10000)});
       if(!tokenResponse.ok) throw new Error('Google token exchange failed');
       const tokenData=await tokenResponse.json();
       const identity=await verifyGoogleIdToken(tokenData.id_token,stateData.nonce);
