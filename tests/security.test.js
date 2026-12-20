@@ -10,7 +10,7 @@ test('same-origin browser mutations are accepted', () => {
   assert.equal(isCrossOriginMutation({
     method: 'POST',
     url: '/api/orgs',
-    headers: { host: 'cloud.example.test', origin: 'https://cloud.example.test' }
+    headers: { host: 'cloud.example.test', origin: 'https://cloud.example.test', 'x-forwarded-proto': 'https' }
   }), false);
 });
 
@@ -22,6 +22,14 @@ test('cross-origin and opaque-origin mutations are rejected', () => {
       headers: { host: 'cloud.example.test', origin }
     }), true);
   }
+});
+
+test('origin scheme must match the externally visible request scheme', () => {
+  assert.equal(isCrossOriginMutation({
+    method: 'POST',
+    url: '/api/orgs',
+    headers: { host: 'cloud.example.test', origin: 'http://cloud.example.test', 'x-forwarded-proto': 'https' }
+  }), true);
 });
 
 test('Fetch Metadata blocks cross-site mutations even without Origin', () => {
