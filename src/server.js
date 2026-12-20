@@ -66,7 +66,7 @@ async function verifyGoogleIdToken(idToken,expectedNonce){
   if(!crypto.verify('RSA-SHA256',signed,publicKey,signature)) throw new Error('Invalid Google identity token signature');
   const audience=claims.aud;
   const audienceValid=Array.isArray(audience)?audience.includes(process.env.GOOGLE_CLIENT_ID):audience===process.env.GOOGLE_CLIENT_ID;
-  if(!['accounts.google.com','https://accounts.google.com'].includes(claims.iss)||!audienceValid||(Array.isArray(audience)&&claims.azp!==process.env.GOOGLE_CLIENT_ID)) throw new Error('Google identity token issuer or audience mismatch');
+  if(!['accounts.google.com','https://accounts.google.com'].includes(claims.iss)||!audienceValid||(claims.azp&&claims.azp!==process.env.GOOGLE_CLIENT_ID)) throw new Error('Google identity token issuer or audience mismatch');
   const now=Math.floor(Date.now()/1000);
   if(!Number.isFinite(claims.exp)||claims.exp<=now||!Number.isFinite(claims.iat)||claims.iat>now+60||claims.iat<now-3600) throw new Error('Google identity token has expired or invalid timestamps');
   if(claims.nonce!==expectedNonce||typeof claims.sub!=='string'||!claims.sub||typeof claims.email!=='string'||claims.email.length>254||claims.email_verified!==true) throw new Error('Google account email is not verified or OAuth nonce is invalid');
