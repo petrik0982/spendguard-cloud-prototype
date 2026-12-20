@@ -33,7 +33,7 @@ async function boot(){
 }
 $('#loginForm').addEventListener('submit',async e=>{e.preventDefault();const f=new FormData(e.target);try{await api('/auth/login',{method:'POST',body:JSON.stringify({email:f.get('email'),password:f.get('password')})});$('#loginError').textContent='';await boot()}catch(x){$('#loginError').textContent=x.message}});
 $('#logout').onclick=async()=>{await api('/auth/logout',{method:'POST'});location.reload()};
-document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;render()});
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;document.querySelectorAll('[data-tab]').forEach(x=>x.removeAttribute('aria-current'));b.setAttribute('aria-current','page');render()});
 function orgSelect(name='org_id', selected='') { return `<label class="field"><span>Организация <b>*</b></span><select name="${name}" required>${orgs.map(o=>`<option value="${o.id}" ${o.id===selected?'selected':''}>${esc(o.name)}</option>`).join('')}</select><small>Выберите рабочее пространство, к которому относится запись.</small></label>`; }
 function agentSelect(orgId='', name='agent_id') { const list=agents.filter(a=>!orgId||a.org_id===orgId); return `<label class="field"><span>Агент <b>*</b></span><select name="${name}" required ${list.length?'':'disabled'}>${list.map(a=>`<option value="${a.id}">${esc(a.name)} · ${esc(a.org_name)}</option>`).join('')}</select><small>${list.length?'Выберите агента, для которого проверяется операция.':'Сначала создайте агента в разделе «Агенты».'}</small></label>`; }
 async function render(){
