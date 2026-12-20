@@ -37,8 +37,7 @@ async function loadAgents(){
     const agents=await response.json();if(!Array.isArray(agents))throw new Error('Unexpected agents response.');
     const count=$('#nav .count');if(count)count.textContent=String(agents.length);
     if(!agents.length){target.innerHTML='<div class="empty-state">No agents are registered in your organization yet.<br>When an agent is registered, it will appear here.</div>';return;}
-    const money=value=>Number.isFinite(Number(value))?'
-$('#nav').addEventListener('click',e=>{const b=e.target.closest('[data-view]');if(b)render(b.dataset.view)});document.querySelectorAll('nav:not(#nav) [data-view]').forEach(b=>b.addEventListener('click',()=>render(b.dataset.view)));
+    const money=value=>Number.isFinite(Number(value))?'document.querySelectorAll('nav:not(#nav) [data-view]').forEach(b=>b.addEventListener('click',()=>render(b.dataset.view)));
 const authApi=async(path,data)=>{const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify(data||{})});const payload=await response.json().catch(()=>({error:'Unexpected server response'}));if(!response.ok)throw new Error(payload.error||'Request failed');return payload};
 function authScreen(message='',invite=false){
   const inviteToken=new URLSearchParams(location.search).get('invite');
@@ -83,11 +82,9 @@ bootCustomerAuth();
 +Number(value).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}):'—';
     const rows=agents.map(agent=>[
       '<strong>'+escapeAuthText(agent.name||'Unnamed agent')+'</strong><small class="agent-meta">'+escapeAuthText(agent.org_name||'')+'</small>',
-      escapeAuthText(agent.team||'—'),
-      escapeAuthText(agent.environment||'—'),
+      escapeAuthText(agent.team||'—'),escapeAuthText(agent.environment||'—'),
       agent.wallet?'<code>'+escapeAuthText(agent.wallet)+'</code>':'Not linked',
-      money(Number(agent.daily_limit)),
-      money(Number(agent.monthly_limit)),
+      money(Number(agent.daily_limit)),money(Number(agent.monthly_limit)),
       '<span class="pill '+(agent.status==='active'?'allowed':'blocked')+'">'+escapeAuthText(agent.status||'unknown')+'</span>'
     ]);
     target.innerHTML=table(['AGENT','TEAM','ENVIRONMENT','WALLET','DAILY LIMIT','MONTHLY LIMIT','STATUS'],rows);
