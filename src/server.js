@@ -224,7 +224,7 @@ async function route(req,res) {
   if(method==='POST' && p==='/api/auth/register') {
     const b=await body(req), email=requireText(b.email,254).toLowerCase();
     const password=String(b.password||''), organizationName=requireText(b.organization_name,120);
-    if(!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return json(res,400,{error:'A valid email address is required'});
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(res,400,{error:'A valid email address is required'});
     if(password.length<12 || password.length>256) return json(res,400,{error:'Password must be between 12 and 256 characters'});
     if(!process.env.RESEND_API_KEY || !process.env.RESEND_FROM_EMAIL || !process.env.PUBLIC_APP_URL) return json(res,503,{error:'Email verification is not configured. Registration is temporarily unavailable.'});
     const existing=await pool.query('SELECT 1 FROM users WHERE email=$1',[email]);
@@ -380,7 +380,7 @@ async function route(req,res) {
     const orgId=m[1], b=await body(req);
     if(!(await orgManageAccess(user,orgId))) return json(res,404,{error:'Organization not found'});
     const email=requireText(b.email,254).toLowerCase(), role=String(b.role||'viewer');
-    if(!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return json(res,400,{error:'A valid email address is required'});
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(res,400,{error:'A valid email address is required'});
     if(!['admin','finance','security','viewer'].includes(role)) return json(res,400,{error:'Invalid invitation role'});
     if(!process.env.RESEND_API_KEY || !process.env.RESEND_FROM_EMAIL || !process.env.PUBLIC_APP_URL) return json(res,503,{error:'Invitation email delivery is not configured.'});
     const token=crypto.randomBytes(32).toString('base64url'), id=crypto.randomUUID();
