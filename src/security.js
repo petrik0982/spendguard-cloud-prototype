@@ -7,7 +7,7 @@ export function isCrossOriginMutation(req) {
   // credential, not by the browser session cookie.
   const url = new URL(req.url || '/', 'http://localhost');
   const authorization = String(req.headers?.authorization || '');
-  if (url.pathname === '/api/gateway/events' && authorization.startsWith('Bearer ')) {
+  if (['/api/gateway/events', '/api/agents/enroll', '/api/agents/heartbeat'].includes(url.pathname) && authorization.startsWith('Bearer ')) {
     return false;
   }
 

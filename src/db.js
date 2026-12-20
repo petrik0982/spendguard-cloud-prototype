@@ -99,6 +99,19 @@ export async function initDb() {
       stream_id text, sequence_no bigint, received_at timestamptz NOT NULL DEFAULT now(), UNIQUE(org_id,event_key)
     );
     ALTER TABLE agents ADD COLUMN IF NOT EXISTS gateway_token_hash text;
+    ALTER TABLE agents ADD COLUMN IF NOT EXISTS last_seen_at timestamptz;
+    ALTER TABLE agents ADD COLUMN IF NOT EXISTS reported_version text;
+    ALTER TABLE agents ADD COLUMN IF NOT EXISTS runtime_status text;
+    CREATE TABLE IF NOT EXISTS agent_enrollment_tokens (
+      token_hash text PRIMARY KEY,
+      agent_id uuid NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      expires_at timestamptz NOT NULL,
+      used_at timestamptz,
+      created_by uuid NOT NULL REFERENCES users(id),
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS agent_enrollment_agent_idx
+      ON agent_enrollment_tokens(agent_id,created_at DESC);
     ALTER TABLE gateway_events ADD COLUMN IF NOT EXISTS agent_id uuid REFERENCES agents(id) ON DELETE CASCADE;
     ALTER TABLE gateway_events ADD COLUMN IF NOT EXISTS stream_id text;
     ALTER TABLE gateway_events ADD COLUMN IF NOT EXISTS sequence_no bigint;
