@@ -1,5 +1,3 @@
-import crypto from 'node:crypto';
-
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 export function isCrossOriginMutation(req) {
@@ -78,8 +76,4 @@ export function loginRateLimitKey(req) {
     .map(value => value.trim())
     .filter(Boolean);
   return forwarded.at(-1) || req.socket?.remoteAddress || 'unknown';
-}
-
-export function createCsrfToken() {
-  return crypto.randomBytes(32).toString('base64url');
 }
