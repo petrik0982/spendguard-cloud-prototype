@@ -11,6 +11,16 @@ export async function initDb() {
       created_at timestamptz NOT NULL DEFAULT now()
     );
     ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified boolean NOT NULL DEFAULT true;
+    CREATE TABLE IF NOT EXISTS oauth_identities (
+      id bigserial PRIMARY KEY,
+      provider text NOT NULL CHECK (provider='google'),
+      provider_user_id text NOT NULL,
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      UNIQUE(provider,provider_user_id),
+      UNIQUE(provider,user_id)
+    );
+    CREATE INDEX IF NOT EXISTS oauth_identities_user_idx ON oauth_identities(user_id);
     CREATE TABLE IF NOT EXISTS email_verification_tokens (
       token_hash text PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       organization_name text NOT NULL, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
