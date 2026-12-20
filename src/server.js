@@ -12,6 +12,8 @@ const PORT = Number(process.env.PORT || 4088);
 const SESSION_SECRET = process.env.SESSION_SECRET || '';
 if (SESSION_SECRET.length < 32) throw new Error('SESSION_SECRET must be at least 32 characters');
 const loginRateLimiter = createLoginRateLimiter();
+const enrollmentRateLimiter = createLoginRateLimiter({windowMs:15*60*1000,maxAttempts:8});
+const heartbeatRateLimiter = createLoginRateLimiter({windowMs:60*1000,maxAttempts:20});
 
 const GOOGLE_JWKS_URL='https://www.googleapis.com/oauth2/v3/certs';
 let googleJwksCache={keys:[],expiresAt:0};
@@ -338,6 +340,42 @@ async function route(req,res) {
     const t=parseCookies(req.headers.cookie).sg_session; if(t) await pool.query('DELETE FROM sessions WHERE token_hash=$1',[tokenHash(t)]);
     res.writeHead(200,{'content-type':'application/json','set-cookie':'sg_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'}); return res.end('{"ok":true}');
   }
+  if(method==='POST' && p==='/api/agents/enroll') {
+    const limited=enrollmentRateLimiter.consume(loginRateLimitKey(req));
+    if(!limited.allowed) { res.setHeader('retry-after',String(limited.retryAfterSeconds)); return json(res,429,{error:'Too many enrollment attempts. Try again later.'}); }
+    const authz=String(req.headers.authorization||''), enrollmentToken=authz.startsWith('Bearer ')?authz.slice(7):'';
+    if(enrollmentToken.length<40||enrollmentToken.length>128) return json(res,401,{error:'Valid enrollment token required'});
+    const client=await pool.connect(), gatewayToken=crypto.randomBytes(32).toString('base64url');
+    try {
+      await client.query('BEGIN');
+      const found=await client.query(`SELECT t.agent_id,a.org_id,a.status FROM agent_enrollment_tokens t JOIN agents a ON a.id=t.agent_id WHERE t.token_hash=$1 AND t.used_at IS NULL AND t.expires_at>now() FOR UPDATE OF t,a`,[tokenHash(enrollmentToken)]);
+      if(!found.rowCount||found.rows[0].status!=='active') { await client.query('ROLLBACK'); return json(res,401,{error:'Enrollment token is invalid, expired, or already used'}); }
+      const agent=found.rows[0];
+      await client.query('UPDATE agent_enrollment_tokens SET used_at=now() WHERE token_hash=$1',[tokenHash(enrollmentToken)]);
+      await client.query('UPDATE agent_enrollment_tokens SET used_at=now() WHERE agent_id=$1 AND used_at IS NULL',[agent.agent_id]);
+      await client.query('UPDATE agents SET gateway_token_hash=$2,last_seen_at=now(),runtime_status=$3 WHERE id=$1',[agent.agent_id,tokenHash(gatewayToken),'running']);
+      await client.query('COMMIT');
+      await audit(agent.org_id,null,'agent.enrolled','agent',agent.agent_id,{source:'one_time_enrollment'});
+      return json(res,201,{agent_id:agent.agent_id,token:gatewayToken,heartbeat_interval_seconds:60,warning:'Credential shown once. Store it only on the agent host; never place it in browser code or logs.'});
+    } catch(e) { await client.query('ROLLBACK'); throw e; }
+    finally { client.release(); }
+  }
+  if(method==='POST' && p==='/api/agents/heartbeat') {
+    const authz=String(req.headers.authorization||''), token=authz.startsWith('Bearer ')?authz.slice(7):'';
+    if(token.length<40||token.length>128) return json(res,401,{error:'Agent credential required'});
+    const found=await pool.query('SELECT id,status FROM agents WHERE gateway_token_hash=$1',[tokenHash(token)]);
+    if(!found.rowCount) return json(res,401,{error:'Invalid agent credential'});
+    const agent=found.rows[0];
+    if(agent.status!=='active') return json(res,403,{error:'Agent is disabled'});
+    const limited=heartbeatRateLimiter.consume(agent.id);
+    if(!limited.allowed) { res.setHeader('retry-after',String(limited.retryAfterSeconds)); return json(res,429,{error:'Heartbeat rate limit exceeded'}); }
+    const report=await body(req);
+    if(report.version!==undefined&&(typeof report.version!=='string'||report.version.length>64)) return json(res,400,{error:'Invalid agent version'});
+    const runtime=report.runtime_status===undefined?'running':report.runtime_status;
+    if(!['running','degraded'].includes(runtime)) return json(res,400,{error:'Invalid runtime status'});
+    await pool.query('UPDATE agents SET last_seen_at=now(),reported_version=$2,runtime_status=$3 WHERE id=$1',[agent.id,report.version||null,runtime]);
+    return json(res,200,{ok:true,agent_id:agent.id,server_time:new Date().toISOString()});
+  }
   if(method==='POST' && p==='/api/gateway/events') {
     const raw=await body(req);
     const authz=String(req.headers.authorization||'');
@@ -383,6 +421,7 @@ async function route(req,res) {
       const endSeq=raw.events.at(-1).seq;
       await client.query('INSERT INTO gateway_batches(agent_id,stream_id,after_seq,end_seq,digest) VALUES($1,$2,$3,$4,$5)',[agent.id,raw.stream,raw.after,endSeq,raw.digest]);
       await client.query('UPDATE gateway_stream_cursors SET acknowledged_seq=$3 WHERE agent_id=$1 AND stream_id=$2',[agent.id,raw.stream,endSeq]);
+      await client.query("UPDATE agents SET last_seen_at=now(),runtime_status='running' WHERE id=$1",[agent.id]);
       await client.query('COMMIT');
     } catch(e) { await client.query('ROLLBACK'); throw e; }
     finally { client.release(); }
@@ -397,6 +436,23 @@ async function route(req,res) {
       FROM gateway_events e JOIN agents a ON a.id=e.agent_id JOIN orgs o ON o.id=e.org_id
       WHERE e.org_id=ANY($1::uuid[]) AND e.agent_id IS NOT NULL ORDER BY e.received_at DESC LIMIT 200`,[ids]):{rows:[]};
     return json(res,200,r.rows);
+  }
+  if(method==='POST' && (m=p.match(/^\\/api\\/agents\\/([0-9a-f-]+)\\/enrollment-token$/))) {
+    const id=m[1];
+    const found=await pool.query('SELECT id,org_id,status FROM agents WHERE id=$1',[id]);
+    if(!found.rowCount || !(await orgManageAccess(user,found.rows[0].org_id))) return json(res,404,{error:'Agent not found'});
+    if(found.rows[0].status!=='active') return json(res,409,{error:'Enable the agent before enrolling it'});
+    const token=crypto.randomBytes(32).toString('base64url'), expiresAt=new Date(Date.now()+15*60*1000).toISOString();
+    const client=await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('UPDATE agent_enrollment_tokens SET used_at=now() WHERE agent_id=$1 AND used_at IS NULL',[id]);
+      await client.query('INSERT INTO agent_enrollment_tokens(token_hash,agent_id,expires_at,created_by) VALUES($1,$2,$3,$4)',[tokenHash(token),id,expiresAt,user.id]);
+      await client.query('COMMIT');
+    } catch(e) { await client.query('ROLLBACK'); throw e; }
+    finally { client.release(); }
+    await audit(found.rows[0].org_id,user.id,'agent.enrollment_token_created','agent',id,{expires_in_minutes:15});
+    return json(res,201,{agent_id:id,enrollment_token:token,expires_at:expiresAt,warning:'Shown once. Use on the agent host; do not paste into support chats or browser code.'});
   }
   if(method==='POST' && (m=p.match(/^\/api\/agents\/([0-9a-f-]+)\/gateway-token$/))) {
     const id=m[1];
@@ -527,7 +583,7 @@ async function route(req,res) {
     });
   }
   if(method==='GET' && p==='/api/agents') {
-    const ids=await getOrgIds(user); const r=ids.length?await pool.query('SELECT a.id,a.org_id,a.name,a.team,a.environment,a.wallet,a.daily_limit,a.monthly_limit,a.max_payment,a.allowed_payees,a.status,a.created_at,o.name org_name FROM agents a JOIN orgs o ON o.id=a.org_id WHERE a.org_id=ANY($1::uuid[]) ORDER BY a.created_at DESC',[ids]):{rows:[]};
+    const ids=await getOrgIds(user); const r=ids.length?await pool.query('SELECT a.id,a.org_id,a.name,a.team,a.environment,a.wallet,a.daily_limit,a.monthly_limit,a.max_payment,a.allowed_payees,a.status,a.created_at,a.last_seen_at,a.reported_version,a.runtime_status,CASE WHEN a.last_seen_at>=now()-interval '2 minutes' THEN 'online' ELSE 'offline' END AS connection_state,o.name org_name FROM agents a JOIN orgs o ON o.id=a.org_id WHERE a.org_id=ANY($1::uuid[]) ORDER BY a.created_at DESC',[ids]):{rows:[]};
     return json(res,200,r.rows);
   }
   if(method==='POST' && p==='/api/agents') {
