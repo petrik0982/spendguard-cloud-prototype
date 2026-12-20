@@ -42,8 +42,7 @@ if [[ "$TARGET" != "$EXPECTED_SHA" ]]; then
 fi
 
 if [[ "$PREVIOUS" == "$TARGET" ]]; then
-  echo "Already at origin/main ($TARGET); nothing to deploy."
-  exit 0
+  echo "Checkout already matches tested commit ($TARGET); verifying/rebuilding the running application image."
 fi
 
 if ! git merge-base --is-ancestor "$PREVIOUS" "$TARGET"; then
