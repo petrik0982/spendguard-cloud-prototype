@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+umask 077
 
 REPO_DIR="/home/deploy/spendguard-cloud-prototype"
 COMPOSE_PROJECT="spendguard-cloud"
@@ -29,6 +30,16 @@ fi
 git fetch --prune origin main
 PREVIOUS="$(git rev-parse HEAD)"
 TARGET="$(git rev-parse origin/main)"
+EXPECTED_SHA="${SSH_ORIGINAL_COMMAND:-}"
+if [[ ! "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "ERROR: deployment request must contain the exact tested commit SHA."
+  exit 1
+fi
+if [[ "$TARGET" != "$EXPECTED_SHA" ]]; then
+  echo "ERROR: origin/main moved; refusing to deploy a commit other than the tested SHA."
+  echo "Expected: $EXPECTED_SHA; current origin/main: $TARGET"
+  exit 1
+fi
 
 if [[ "$PREVIOUS" == "$TARGET" ]]; then
   echo "Already at origin/main ($TARGET); nothing to deploy."
