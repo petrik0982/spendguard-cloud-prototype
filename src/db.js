@@ -23,6 +23,15 @@ export async function initDb() {
       user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       role text NOT NULL DEFAULT 'owner', PRIMARY KEY(org_id,user_id)
     );
+    CREATE TABLE IF NOT EXISTS organization_invitations (
+      id uuid PRIMARY KEY, org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+      email text NOT NULL, role text NOT NULL, token_hash text UNIQUE NOT NULL,
+      invited_by uuid NOT NULL REFERENCES users(id), expires_at timestamptz NOT NULL,
+      accepted_at timestamptz, accepted_by uuid REFERENCES users(id),
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS organization_invitations_org_idx
+      ON organization_invitations(org_id,created_at DESC);
     CREATE TABLE IF NOT EXISTS agents (
       id uuid PRIMARY KEY, org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
       name text NOT NULL, team text NOT NULL DEFAULT 'Default', environment text NOT NULL DEFAULT 'demo',
