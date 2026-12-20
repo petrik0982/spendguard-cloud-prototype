@@ -30,6 +30,15 @@ async function orgAccess(user, orgId) {
   const r=await pool.query('SELECT 1 FROM memberships WHERE org_id=$1 AND user_id=$2',[orgId,user.id]);
   return !!r.rowCount;
 }
+async function orgManageAccess(user, orgId) {
+  if (!user || !orgId) return false;
+  if (user.role === 'platform_admin') return true;
+  const r = await pool.query(
+    "SELECT 1 FROM memberships WHERE org_id=$1 AND user_id=$2 AND role IN ('owner','admin')",
+    [orgId, user.id]
+  );
+  return !!r.rowCount;
+}
 async function getOrgIds(user) {
   if(user.role==='platform_admin') return (await pool.query('SELECT id FROM orgs ORDER BY created_at DESC')).rows.map(x=>x.id);
   return (await pool.query('SELECT org_id AS id FROM memberships WHERE user_id=$1',[user.id])).rows.map(x=>x.id);
@@ -132,7 +141,7 @@ async function route(req,res) {
   if(method==='POST' && (m=p.match(/^\/api\/agents\/([0-9a-f-]+)\/gateway-token$/))) {
     const id=m[1];
     const found=await pool.query('SELECT id,org_id FROM agents WHERE id=$1',[id]);
-    if(!found.rowCount || !(await orgAccess(user,found.rows[0].org_id))) return json(res,404,{error:'Agent not found'});
+    if(!found.rowCount || !(await orgManageAccess(user,found.rows[0].org_id))) return json(res,404,{error:'Agent not found'});
     const token=crypto.randomBytes(32).toString('base64url');
     await pool.query('UPDATE agents SET gateway_token_hash=$2 WHERE id=$1',[id,tokenHash(token)]);
     await audit(found.rows[0].org_id,user.id,'agent.gateway_credential_rotated','agent',id,{});
@@ -157,7 +166,7 @@ async function route(req,res) {
   }
   if(method==='PATCH' && (m=p.match(/^\/api\/orgs\/([0-9a-f-]+)$/))) {
     const id=m[1], b=await body(req);
-    if(!(await orgAccess(user,id))) return json(res,404,{error:'Organization not found'});
+    if(!(await orgManageAccess(user,id))) return json(res,404,{error:'Organization not found'});
     const limit=amount(b.monthly_limit);
     const updated=await pool.query(
       'UPDATE orgs SET monthly_limit=$2 WHERE id=$1 RETURNING id,name,status,monthly_limit',
@@ -231,7 +240,7 @@ async function route(req,res) {
     return json(res,200,r.rows);
   }
   if(method==='POST' && p==='/api/agents') {
-    const b=await body(req); if(!(await orgAccess(user,b.org_id))) return json(res,403,{error:'Organization access denied'});
+    const b=await body(req); if(!(await orgManageAccess(user,b.org_id))) return json(res,403,{error:'Organization access denied'});
     const id=crypto.randomUUID(), name=requireText(b.name,120), daily=amount(b.daily_limit||25), monthly=amount(b.monthly_limit||300), max=amount(b.max_payment||2);
     const payees=Array.isArray(b.allowed_payees)?b.allowed_payees.map(x=>requireText(x,128)): [];
     await pool.query('INSERT INTO agents(id,org_id,name,team,environment,wallet,daily_limit,monthly_limit,max_payment,allowed_payees) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
@@ -241,7 +250,7 @@ async function route(req,res) {
   }
   if(method==='PATCH' && (m=p.match(/^\/api\/agents\/([0-9a-f-]+)$/))) {
     const b=await body(req), id=m[1], r=await pool.query('SELECT * FROM agents WHERE id=$1',[id]);
-    if(!r.rowCount || !(await orgAccess(user,r.rows[0].org_id))) return json(res,404,{error:'Agent not found'});
+    if(!r.rowCount || !(await orgManageAccess(user,r.rows[0].org_id))) return json(res,404,{error:'Agent not found'});
     const current=r.rows[0];
     const status=b.status===undefined?current.status:
       (b.status==='disabled'?'disabled':'active');
@@ -271,7 +280,7 @@ async function route(req,res) {
     return json(res,200,r.rows);
   }
   if(method==='POST' && p==='/api/policies') {
-    const b=await body(req); if(!(await orgAccess(user,b.org_id))) return json(res,403,{error:'Organization access denied'});
+    const b=await body(req); if(!(await orgManageAccess(user,b.org_id))) return json(res,403,{error:'Organization access denied'});
     const doc=b.document||{}; const agentId=b.agent_id||null;
     if(agentId && !(await pool.query('SELECT 1 FROM agents WHERE id=$1 AND org_id=$2',[agentId,b.org_id])).rowCount) return json(res,400,{error:'Agent does not belong to organization'});
     const v=await pool.query('SELECT COALESCE(MAX(version),0)+1 v FROM policies WHERE org_id=$1 AND agent_id IS NOT DISTINCT FROM $2',[b.org_id,agentId]);
@@ -287,7 +296,7 @@ async function route(req,res) {
   }
   if(method==='POST' && p==='/api/demo/transactions') {
     const b=await body(req), org=b.org_id, agent=b.agent_id;
-    if(!(await orgAccess(user,org))) return json(res,403,{error:'Organization access denied'});
+    if(!(await orgManageAccess(user,org))) return json(res,403,{error:'Organization access denied'});
     const amt=amount(b.amount), payee=requireText(b.payee,128), key=requireText(b.idempotency_key||crypto.randomUUID(),128);
     const existing=await pool.query('SELECT * FROM transactions WHERE org_id=$1 AND idempotency_key=$2',[org,key]);
     if(existing.rowCount) return json(res,200,existing.rows[0]);
@@ -331,12 +340,12 @@ async function route(req,res) {
   }
   if(method==='POST' && (m=p.match(/^\/api\/agents\/([0-9a-f-]+)\/kill$/))) {
     const id=m[1], r=await pool.query('SELECT org_id FROM agents WHERE id=$1',[id]);
-    if(!r.rowCount || !(await orgAccess(user,r.rows[0].org_id))) return json(res,404,{error:'Agent not found'});
+    if(!r.rowCount || !(await orgManageAccess(user,r.rows[0].org_id))) return json(res,404,{error:'Agent not found'});
     await pool.query('UPDATE agents SET status=\'disabled\' WHERE id=$1',[id]); await audit(r.rows[0].org_id,user.id,'agent.kill_switch','agent',id,{});
     return json(res,200,{ok:true,status:'disabled'});
   }
   if(method==='POST' && (m=p.match(/^\/api\/orgs\/([0-9a-f-]+)\/kill$/))) {
-    const id=m[1]; if(!(await orgAccess(user,id))) return json(res,403,{error:'Organization access denied'});
+    const id=m[1]; if(!(await orgManageAccess(user,id))) return json(res,403,{error:'Organization access denied'});
     await pool.query('UPDATE orgs SET status=\'disabled\' WHERE id=$1',[id]); await pool.query('UPDATE agents SET status=\'disabled\' WHERE org_id=$1',[id]);
     await audit(id,user.id,'organization.kill_switch','organization',id,{});
     return json(res,200,{ok:true,status:'disabled'});
