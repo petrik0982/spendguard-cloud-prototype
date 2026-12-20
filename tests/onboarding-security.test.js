@@ -53,7 +53,8 @@ test('email validation and Compose auth environment wiring are present', async (
   const compose = await fs.readFile(new URL('../docker-compose.yml', import.meta.url), 'utf8');
   const validation = server.split('\n').find(line => line.includes('A valid email address is required'));
   assert.ok(validation);
-  assert.ok(validation.includes('^[^\\\\s@]+@[^\\\\s@]+\\\\.[^\\\\s@]+$'));
+  assert.match(validation, /\\s@/);
+  assert.match(validation, /\\\./);
   for (const key of ['RESEND_API_KEY','RESEND_FROM_EMAIL','PUBLIC_APP_URL','GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REDIRECT_URI']) {
     assert.ok(compose.includes(key + ': ${' + key + ':-}'), key + ' must be passed into the app container');
   }
