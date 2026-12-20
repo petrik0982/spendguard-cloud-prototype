@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SpendGuard Cloud — Dashboard mockup</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark">S</span><span>SpendGuard<small>CLOUD CONTROL</small></span></div>
+      <div class="workspace"><span class="ws-dot"></span><span>Demo workspace<small>December 2026</small></span><b>⌄</b></div>
+      <div class="nav-label">WORKSPACE</div>
+      <nav>
+        <a class="active"><i>▦</i> Overview</a><a><i>◫</i> Organizations</a><a><i>⬡</i> Agents <em>24</em></a>
+        <a><i>⌘</i> Gateway</a><a><i>⛨</i> Policies</a><a><i>⇄</i> Transactions</a>
+        <a><i>≋</i> Event stream</a><a><i>◷</i> Audit log</a>
+      </nav>
+      <div class="sidebar-bottom"><div class="secure"><span>●</span> All systems operational</div><div class="profile"><div class="avatar">AD</div><span>Admin user<small>Platform administrator</small></span><b>···</b></div></div>
+    </aside>
+    <main class="main">
+      <header class="topbar"><div class="crumb">Workspace <span>/</span> <b>Overview</b></div><div class="top-actions"><span class="live"><i></i> Operational</span><button class="icon-btn">⌕</button><button class="icon-btn">♧</button><div class="avatar small">AD</div></div></header>
+      <section class="content">
+        <div class="heading"><div><div class="eyebrow">MONITORING / OVERVIEW</div><h1>Good afternoon, Admin <span>✦</span></h1><p>Here’s what’s happening across your agent payment infrastructure.</p></div><div class="date-control">▦ &nbsp; Dec 1 – Dec 20, 2026 &nbsp;⌄</div></div>
+        <div class="kpis">
+          <article class="kpi"><div class="kpi-top">Total spending <span class="kpi-icon violet">$</span></div><strong>$6,420.00</strong><div class="kpi-foot"><span class="positive">↗ 12.8%</span> <span>vs. previous period</span></div><div class="spark s1"></div></article>
+          <article class="kpi"><div class="kpi-top">Active agents <span class="kpi-icon blue">⬡</span></div><strong>24</strong><div class="kpi-foot"><span class="positive">↗ 4 new</span> <span>across 4 teams</span></div><div class="spark s2"></div></article>
+          <article class="kpi"><div class="kpi-top">Payments today <span class="kpi-icon cyan">⇄</span></div><strong>3,842</strong><div class="kpi-foot"><span class="positive">↗ 8.2%</span> <span>vs. yesterday</span></div><div class="spark s3"></div></article>
+          <article class="kpi"><div class="kpi-top">Blocked attempts <span class="kpi-icon orange">⛨</span></div><strong>137</strong><div class="kpi-foot"><span class="warning">Policy enforcement</span><span> · 3.6% of attempts</span></div><div class="spark s4"></div></article>
+        </div>
+        <div class="grid-main">
+          <section class="panel spending">
+            <div class="panel-head"><div><h2>Spending overview</h2><p>Payment volume over time</p></div><div class="segmented"><button class="selected" data-range="7">7 days</button><button data-range="30">30 days</button><button data-range="90">90 days</button></div></div>
+            <div class="chart-legend"><span><i class="dot purple"></i> Actual spending</span><span><i class="dot muted"></i> Budget utilization</span><b>Total <strong>$6,420.00</strong></b></div>
+            <div class="chart-wrap"><div class="ylabels"><span>$1,000</span><span>$750</span><span>$500</span><span>$250</span><span>$0</span></div><svg id="spend-chart" viewBox="0 0 760 250" preserveAspectRatio="none" role="img" aria-label="Spending chart"><defs><linearGradient id="area" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#8b78ff" stop-opacity=".28"/><stop offset="1" stop-color="#8b78ff" stop-opacity="0"/></linearGradient></defs><g class="gridlines"><path d="M0 10H760 M0 65H760 M0 120H760 M0 175H760 M0 230H760"/></g><path id="area-path" class="area" d=""/><path id="line-path" class="line" d=""/></svg><div class="xlabels" id="xlabels"></div></div>
+          </section>
+          <section class="panel events">
+            <div class="panel-head"><div><h2>Recent security events</h2><p>Latest activity across your workspace</p></div><button class="text-btn">View all →</button></div>
+            <div class="event"><div class="event-symbol red">!</div><div class="event-copy"><b>Payment blocked</b><p>Research Agent 03 · Unknown payee</p><small>Today, 09:42:18</small></div><span class="pill blocked">Blocked</span></div>
+            <div class="event"><div class="event-symbol green">✓</div><div class="event-copy"><b>Payment settled</b><p>Research Agent 01 · $0.80</p><small>Today, 09:39:04</small></div><span class="pill settled">Settled</span></div>
+            <div class="event"><div class="event-symbol amber">↗</div><div class="event-copy"><b>Approval requested</b><p>Data Agent 02 · $12.00</p><small>Today, 09:31:52</small></div><span class="pill pending">Pending</span></div>
+            <div class="event"><div class="event-symbol blue">⌁</div><div class="event-copy"><b>Policy updated</b><p>Trading Team · Monthly cap</p><small>Today, 09:18:11</small></div><span class="pill info">Updated</span></div>
+            <div class="event"><div class="event-symbol green">●</div><div class="event-copy"><b>Agent connected</b><p>Research Agent 04 · Gateway</p><small>Today, 08:56:39</small></div><span class="pill settled">Online</span></div>
+          </section>
+        </div>
+        <div class="grid-bottom">
+          <section class="panel budget">
+            <div class="panel-head"><div><h2>Budget utilization</h2><p>Organization monthly allocation</p></div><button class="text-btn">Manage budgets →</button></div>
+            <div class="budget-total"><strong>$6,420</strong><span>of $10,000 monthly budget</span><b>64.2%</b></div><div class="progress"><span style="width:64.2%"></span></div>
+            <div class="budget-breakdown"><div><i class="dot purple"></i><span>Research team</span><b>$2,460</b><small>61.5%</small></div><div><i class="dot blue"></i><span>Trading team</span><b>$1,820</b><small>60.7%</small></div><div><i class="dot cyan"></i><span>Data acquisition</span><b>$1,340</b><small>67.0%</small></div><div><i class="dot gray"></i><span>Other</span><b>$800</b><small>80.0%</small></div></div>
+          </section>
+          <section class="panel distribution">
+            <div class="panel-head"><div><h2>Spending by team</h2><p>Share of total spending</p></div><button class="text-btn">Details →</button></div>
+            <div class="donut-row"><div class="donut"><div><strong>$6.4k</strong><small>Total spent</small></div></div><div class="donut-legend"><div><i class="dot purple"></i>Research <b>38.3%</b></div><div><i class="dot blue"></i>Trading <b>28.3%</b></div><div><i class="dot cyan"></i>Data <b>20.9%</b></div><div><i class="dot gray"></i>Other <b>12.5%</b></div></div></div>
+          </section>
+          <section class="panel agents">
+            <div class="panel-head"><div><h2>Top spending agents</h2><p>Highest spend this month</p></div><button class="text-btn">All agents →</button></div>
+            <div class="agent-row"><div class="agent-avatar purple-bg">R1</div><span>Research Agent 01<small>Research team</small></span><b>$1,240</b></div>
+            <div class="agent-row"><div class="agent-avatar blue-bg">T2</div><span>Trading Agent 02<small>Trading team</small></span><b>$980</b></div>
+            <div class="agent-row"><div class="agent-avatar cyan-bg">D1</div><span>Data Agent 01<small>Data acquisition</small></span><b>$760</b></div>
+          </section>
+        </div>
+        <footer>SpendGuard Cloud <span>·</span> Concept dashboard mockup — sample figures for visual design only.</footer>
+      </section>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

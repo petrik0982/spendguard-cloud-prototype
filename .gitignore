@@ -1,0 +1,29 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+
+# Logs
+*.log
+logs/
+
+# Backups
+*.bak*
+*.backup*
+*~
+
+# Runtime and local data
+*.sqlite
+*.sqlite3
+*.db
+
+# Build artifacts
+dist/
+coverage/
+.next/
+
+# OS files
+.DS_Store

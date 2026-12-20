@@ -1,0 +1,4 @@
+asg.77.216.244.63.sslip.io {
+    encode zstd gzip
+    reverse_proxy spendguard-cloud-app:4088
+}

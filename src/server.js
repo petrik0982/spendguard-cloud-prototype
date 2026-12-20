@@ -1,0 +1,365 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { pool, initDb, hashPassword, verifyPassword, audit } from './db.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 4088);
+const SESSION_SECRET = process.env.SESSION_SECRET || '';
+if (SESSION_SECRET.length < 32) throw new Error('SESSION_SECRET must be at least 32 characters');
+
+const json = (res, status, data) => { res.writeHead(status, {'content-type':'application/json; charset=utf-8','cache-control':'no-store'}); res.end(JSON.stringify(data)); };
+const parseCookies = s => Object.fromEntries((s || '').split(';').map(x => x.trim()).filter(Boolean).map(x => { const i = x.indexOf('='); return i < 0 ? null : [x.slice(0, i), decodeURIComponent(x.slice(i + 1))]; }).filter(Boolean));
+async function body(req) {
+  let raw=''; for await (const chunk of req) { raw+=chunk; if(raw.length>1_000_000) throw new Error('Request too large'); }
+  return raw ? JSON.parse(raw) : {};
+}
+function tokenHash(t){ return crypto.createHash('sha256').update(t).digest('hex'); }
+function safeEqual(a,b){ const x=Buffer.from(a||''); const y=Buffer.from(b||''); return x.length===y.length && crypto.timingSafeEqual(x,y); }
+async function auth(req) {
+  const token=parseCookies(req.headers.cookie).sg_session;
+  if(!token) return null;
+  const r=await pool.query(`SELECT u.id,u.email,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()`,[tokenHash(token)]);
+  return r.rows[0]||null;
+}
+async function orgAccess(user, orgId) {
+  if(!user || !orgId) return false;
+  if(user.role==='platform_admin') return true;
+  const r=await pool.query('SELECT 1 FROM memberships WHERE org_id=$1 AND user_id=$2',[orgId,user.id]);
+  return !!r.rowCount;
+}
+async function getOrgIds(user) {
+  if(user.role==='platform_admin') return (await pool.query('SELECT id FROM orgs ORDER BY created_at DESC')).rows.map(x=>x.id);
+  return (await pool.query('SELECT org_id AS id FROM memberships WHERE user_id=$1',[user.id])).rows.map(x=>x.id);
+}
+function requireText(v,n=200){ if(typeof v!=='string'||!v.trim()||v.length>n) throw new Error('Invalid text field'); return v.trim(); }
+function amount(v){ const n=Number(v); if(!Number.isFinite(n)||n<=0||n>1e9) throw new Error('Invalid amount'); return n; }
+function staticFile(res, pathname) {
+  const map={
+    '/':'index.html',
+    '/app.js':'app.js',
+    '/style.css':'style.css',
+    '/mockup/':'mockup/index.html',
+    '/mockup/index.html':'mockup/index.html',
+    '/mockup/app.js':'mockup/app.js',
+    '/mockup/style.css':'mockup/style.css'
+  };
+  const file=map[pathname]; if(!file) return false;
+  const ext=path.extname(file); res.writeHead(200,{'content-type':ext==='.html'?'text/html; charset=utf-8':ext==='.js'?'text/javascript; charset=utf-8':'text/css; charset=utf-8','cache-control':'no-cache'});
+  fs.createReadStream(path.join(__dirname,'../public',file)).pipe(res); return true;
+}
+async function route(req,res) {
+  let m;
+  const url=new URL(req.url,`http://${req.headers.host||'localhost'}`);
+  const p=url.pathname, method=req.method;
+  if(method==='GET' && p==='/healthz') return json(res,200,{ok:true,service:'spendguard-cloud',mode:'demo'});
+  if(method==='GET' && staticFile(res,p)) return;
+  if(method==='POST' && p==='/api/auth/login') {
+    const b=await body(req), email=requireText(b.email,254).toLowerCase();
+    const r=await pool.query('SELECT * FROM users WHERE email=$1',[email]);
+    if(!r.rowCount || !(await verifyPassword(String(b.password||''),r.rows[0].password_hash))) return json(res,401,{error:'Invalid email or password'});
+    const token=crypto.randomBytes(32).toString('base64url');
+    await pool.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'12 hours\')',[tokenHash(token),r.rows[0].id]);
+    res.writeHead(200,{'content-type':'application/json','set-cookie':`sg_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${process.env.NODE_ENV==='production'?'; Secure':''}`,'cache-control':'no-store'});
+    return res.end(JSON.stringify({ok:true}));
+  }
+  if(method==='POST' && p==='/api/auth/logout') {
+    const t=parseCookies(req.headers.cookie).sg_session; if(t) await pool.query('DELETE FROM sessions WHERE token_hash=$1',[tokenHash(t)]);
+    res.writeHead(200,{'content-type':'application/json','set-cookie':'sg_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'}); return res.end('{"ok":true}');
+  }
+  if(method==='POST' && p==='/api/gateway/events') {
+    const raw=await body(req);
+    const authz=String(req.headers.authorization||'');
+    const token=authz.startsWith('Bearer ')?authz.slice(7):'';
+    if(token.length<40) return json(res,401,{error:'Gateway authentication required'});
+    const tokenDigest=tokenHash(token);
+    const agentResult=await pool.query(`SELECT id,org_id,status FROM agents WHERE gateway_token_hash=$1`,[tokenDigest]);
+    if(!agentResult.rowCount) return json(res,401,{error:'Invalid gateway credential'});
+    const agent=agentResult.rows[0];
+    if(agent.status!=='active') return json(res,403,{error:'Agent is disabled'});
+    if(typeof raw.stream!=='string'||raw.stream.length>128||!Number.isSafeInteger(raw.after)||raw.after<0||!Array.isArray(raw.events)||raw.events.length<1||raw.events.length>100)
+      return json(res,400,{error:'Invalid financial outbox batch'});
+    const canonical=JSON.stringify([raw.stream,raw.after,raw.events]);
+    const digest=crypto.createHash('sha256').update(canonical).digest('hex');
+    if(!safeEqual(String(raw.digest||''),digest)) return json(res,400,{error:'Outbox digest mismatch'});
+    let previous=raw.after;
+    for(const event of raw.events) {
+      if(!Number.isSafeInteger(event.seq)||event.seq!==previous+1||typeof event.event!=='string'||event.event.length>128||typeof event.payload!=='string'||event.payload.length>65536)
+        return json(res,400,{error:'Invalid outbox event'});
+      try { JSON.parse(event.payload); } catch { return json(res,400,{error:'Invalid event payload'}); }
+      previous=event.seq;
+    }
+    const client=await pool.connect();
+    try {
+      await client.query('BEGIN');
+      if(raw.after===0) await client.query('INSERT INTO gateway_stream_cursors(agent_id,stream_id,acknowledged_seq) VALUES($1,$2,0) ON CONFLICT(agent_id,stream_id) DO NOTHING',[agent.id,raw.stream]);
+      const cursor=await client.query('SELECT acknowledged_seq FROM gateway_stream_cursors WHERE agent_id=$1 AND stream_id=$2 FOR UPDATE',[agent.id,raw.stream]);
+      if(!cursor.rowCount) throw new Error('Outbox stream must begin at sequence zero');
+      const priorBatch=await client.query('SELECT end_seq,digest FROM gateway_batches WHERE agent_id=$1 AND stream_id=$2 AND after_seq=$3',[agent.id,raw.stream,raw.after]);
+      if(priorBatch.rowCount) {
+        if(Number(priorBatch.rows[0].end_seq)!==raw.events.at(-1).seq||priorBatch.rows[0].digest!==raw.digest) throw new Error('Outbox batch replay conflict');
+        await client.query('COMMIT');
+        return json(res,200,{stream:raw.stream,digest:raw.digest,accepted:raw.events.length});
+      }
+      if(Number(cursor.rows[0].acknowledged_seq)!==raw.after) throw new Error('Outbox cursor is not the expected acknowledged prefix');
+      for(const event of raw.events) {
+        const key=`${raw.stream}:${event.seq}`;
+        const payload={stream:raw.stream,seq:event.seq,source_event:event.event,source_payload:JSON.parse(event.payload)};
+        await client.query(`INSERT INTO gateway_events(id,org_id,agent_id,event_key,event_type,payload,stream_id,sequence_no)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [crypto.randomUUID(),agent.org_id,agent.id,key,event.event,JSON.stringify(payload),raw.stream,event.seq]);
+      }
+      const endSeq=raw.events.at(-1).seq;
+      await client.query('INSERT INTO gateway_batches(agent_id,stream_id,after_seq,end_seq,digest) VALUES($1,$2,$3,$4,$5)',[agent.id,raw.stream,raw.after,endSeq,raw.digest]);
+      await client.query('UPDATE gateway_stream_cursors SET acknowledged_seq=$3 WHERE agent_id=$1 AND stream_id=$2',[agent.id,raw.stream,endSeq]);
+      await client.query('COMMIT');
+    } catch(e) { await client.query('ROLLBACK'); throw e; }
+    finally { client.release(); }
+    return json(res,200,{stream:raw.stream,digest:raw.digest,accepted:raw.events.length});
+  }
+
+  const user=await auth(req);
+  if(p.startsWith('/api/') && !user) return json(res,401,{error:'Authentication required'});
+  if(method==='GET' && p==='/api/gateway/events') {
+    const ids=await getOrgIds(user);
+    const r=ids.length?await pool.query(`SELECT e.id,e.event_key,e.event_type,e.payload,e.received_at,a.name AS agent_name,o.name AS org_name
+      FROM gateway_events e JOIN agents a ON a.id=e.agent_id JOIN orgs o ON o.id=e.org_id
+      WHERE e.org_id=ANY($1::uuid[]) AND e.agent_id IS NOT NULL ORDER BY e.received_at DESC LIMIT 200`,[ids]):{rows:[]};
+    return json(res,200,r.rows);
+  }
+  if(method==='POST' && (m=p.match(/^\/api\/agents\/([0-9a-f-]+)\/gateway-token$/))) {
+    const id=m[1];
+    const found=await pool.query('SELECT id,org_id FROM agents WHERE id=$1',[id]);
+    if(!found.rowCount || !(await orgAccess(user,found.rows[0].org_id))) return json(res,404,{error:'Agent not found'});
+    const token=crypto.randomBytes(32).toString('base64url');
+    await pool.query('UPDATE agents SET gateway_token_hash=$2 WHERE id=$1',[id,tokenHash(token)]);
+    await audit(found.rows[0].org_id,user.id,'agent.gateway_credential_rotated','agent',id,{});
+    return json(res,201,{agent_id:id,token,warning:'Shown once. Store only on the agent host; never send it to the browser again.'});
+  }
+  if(method==='GET' && p==='/api/me') return json(res,200,{id:user.id,email:user.email,role:user.role});
+  if(method==='GET' && p==='/api/orgs') {
+    const ids=await getOrgIds(user);
+    const r=ids.length?await pool.query('SELECT * FROM orgs WHERE id=ANY($1::uuid[]) ORDER BY created_at DESC',[ids]):{rows:[]};
+    return json(res,200,r.rows);
+  }
+  if(method==='POST' && p==='/api/orgs') {
+    const b=await body(req), id=crypto.randomUUID(), name=requireText(b.name,120), limit=amount(b.monthly_limit||1000);
+    await pool.query('BEGIN');
+    try {
+      await pool.query('INSERT INTO orgs(id,name,owner_id,monthly_limit) VALUES($1,$2,$3,$4)',[id,name,user.id,limit]);
+      await pool.query('INSERT INTO memberships(org_id,user_id,role) VALUES($1,$2,\'owner\')',[id,user.id]);
+      await audit(id,user.id,'organization.created','organization',id,{name});
+      await pool.query('COMMIT');
+    } catch(e){ await pool.query('ROLLBACK'); throw e; }
+    return json(res,201,{id,name,monthly_limit:limit,status:'active'});
+  }
+  if(method==='PATCH' && (m=p.match(/^\/api\/orgs\/([0-9a-f-]+)$/))) {
+    const id=m[1], b=await body(req);
+    if(!(await orgAccess(user,id))) return json(res,404,{error:'Organization not found'});
+    const limit=amount(b.monthly_limit);
+    const updated=await pool.query(
+      'UPDATE orgs SET monthly_limit=$2 WHERE id=$1 RETURNING id,name,status,monthly_limit',
+      [id,limit]
+    );
+    await audit(id,user.id,'organization.budget_changed','organization',id,
+      {monthly_limit:limit});
+    return json(res,200,updated.rows[0]);
+  }
+
+  const orgId=url.searchParams.get('org_id') || (p.match(/^\/api\/orgs\/([^/]+)/)?.[1] ?? null);
+  if(orgId && !(await orgAccess(user,orgId))) return json(res,403,{error:'Organization access denied'});
+  if(method==='GET' && p==='/api/overview') {
+    const ids=await getOrgIds(user);
+    if(!ids.length) return json(res,200,{
+      spend:0,reserved:0,agents:0,blocked:0,transactions:0,orgs:0,
+      organization_budget:0,agent_budget:0,organization_used:0,
+      gateway:{state:'no_events',total_events:0,events_24h:0,last_event_at:null},
+      recent_events:[]
+    });
+    const [tx,ag,org,budgets,agentBudgets,gateway,events]=await Promise.all([
+      pool.query(`SELECT
+        COALESCE(SUM(amount) FILTER(WHERE status IN ('settled','signed')),0) spend,
+        COALESCE(SUM(amount) FILTER(WHERE status='reserved'),0) reserved,
+        COUNT(*) FILTER(WHERE status='blocked') blocked,
+        COUNT(*) transactions
+        FROM transactions WHERE org_id=ANY($1::uuid[])`,[ids]),
+      pool.query(`SELECT COUNT(*) agents FROM agents
+        WHERE org_id=ANY($1::uuid[]) AND status='active'`,[ids]),
+      pool.query('SELECT COUNT(*) orgs FROM orgs WHERE id=ANY($1::uuid[])',[ids]),
+      pool.query(`SELECT COALESCE(SUM(monthly_limit),0) budget
+        FROM orgs WHERE id=ANY($1::uuid[])`,[ids]),
+      pool.query(`SELECT COALESCE(SUM(monthly_limit),0) budget
+        FROM agents WHERE org_id=ANY($1::uuid[])`,[ids]),
+      pool.query(`SELECT COUNT(*) total_events,
+        MAX(received_at) last_event_at,
+        COUNT(*) FILTER(WHERE received_at >= now()-interval '24 hours') events_24h
+        FROM gateway_events WHERE org_id=ANY($1::uuid[])`,[ids]),
+      pool.query(`SELECT e.id,e.event_type,e.received_at,e.payload,
+        a.name agent_name,o.name org_name
+        FROM gateway_events e
+        JOIN agents a ON a.id=e.agent_id
+        JOIN orgs o ON o.id=e.org_id
+        WHERE e.org_id=ANY($1::uuid[])
+        ORDER BY e.received_at DESC LIMIT 8`,[ids])
+    ]);
+    const monthUsage=await pool.query(`SELECT
+      COALESCE(SUM(amount) FILTER(WHERE status IN ('settled','signed','reserved')),0) used
+      FROM transactions
+      WHERE org_id=ANY($1::uuid[])
+      AND created_at>=date_trunc('month',now())`,[ids]);
+    const lastEvent=gateway.rows[0].last_event_at;
+    const gatewayState=!lastEvent?'no_events':
+      (Date.now()-new Date(lastEvent).getTime()<15*60*1000?'recent_activity':'stale');
+    return json(res,200,{
+      ...tx.rows[0],...ag.rows[0],...org.rows[0],
+      organization_budget:budgets.rows[0].budget,
+      agent_budget:agentBudgets.rows[0].budget,
+      organization_used:monthUsage.rows[0].used,
+      gateway:{
+        state:gatewayState,
+        total_events:gateway.rows[0].total_events,
+        events_24h:gateway.rows[0].events_24h,
+        last_event_at:lastEvent
+      },
+      recent_events:events.rows
+    });
+  }
+  if(method==='GET' && p==='/api/agents') {
+    const ids=await getOrgIds(user); const r=ids.length?await pool.query('SELECT a.id,a.org_id,a.name,a.team,a.environment,a.wallet,a.daily_limit,a.monthly_limit,a.max_payment,a.allowed_payees,a.status,a.created_at,o.name org_name FROM agents a JOIN orgs o ON o.id=a.org_id WHERE a.org_id=ANY($1::uuid[]) ORDER BY a.created_at DESC',[ids]):{rows:[]};
+    return json(res,200,r.rows);
+  }
+  if(method==='POST' && p==='/api/agents') {
+    const b=await body(req); if(!(await orgAccess(user,b.org_id))) return json(res,403,{error:'Organization access denied'});
+    const id=crypto.randomUUID(), name=requireText(b.name,120), daily=amount(b.daily_limit||25), monthly=amount(b.monthly_limit||300), max=amount(b.max_payment||2);
+    const payees=Array.isArray(b.allowed_payees)?b.allowed_payees.map(x=>requireText(x,128)): [];
+    await pool.query('INSERT INTO agents(id,org_id,name,team,environment,wallet,daily_limit,monthly_limit,max_payment,allowed_payees) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+      [id,b.org_id,name,String(b.team||'Default').slice(0,120),String(b.environment||'demo'),b.wallet||null,daily,monthly,max,JSON.stringify(payees)]);
+    await audit(b.org_id,user.id,'agent.created','agent',id,{name});
+    return json(res,201,{id,name,org_id:b.org_id,status:'active'});
+  }
+  if(method==='PATCH' && (m=p.match(/^\/api\/agents\/([0-9a-f-]+)$/))) {
+    const b=await body(req), id=m[1], r=await pool.query('SELECT * FROM agents WHERE id=$1',[id]);
+    if(!r.rowCount || !(await orgAccess(user,r.rows[0].org_id))) return json(res,404,{error:'Agent not found'});
+    const current=r.rows[0];
+    const status=b.status===undefined?current.status:
+      (b.status==='disabled'?'disabled':'active');
+    const name=b.name===undefined?current.name:requireText(b.name,120);
+    const team=b.team===undefined?current.team:requireText(b.team,120);
+    const daily=b.daily_limit===undefined?current.daily_limit:amount(b.daily_limit);
+    const monthly=b.monthly_limit===undefined?current.monthly_limit:amount(b.monthly_limit);
+    const max=b.max_payment===undefined?current.max_payment:amount(b.max_payment);
+    const payees=b.allowed_payees===undefined?current.allowed_payees:
+      (Array.isArray(b.allowed_payees)?b.allowed_payees.map(x=>requireText(x,128)):null);
+    if(payees===null) return json(res,400,{error:'allowed_payees must be an array'});
+    const updated=await pool.query(
+      `UPDATE agents SET name=$2,team=$3,daily_limit=$4,monthly_limit=$5,
+       max_payment=$6,allowed_payees=$7,status=$8
+       WHERE id=$1
+       RETURNING id,org_id,name,team,daily_limit,monthly_limit,max_payment,allowed_payees,status`,
+      [id,name,team,daily,monthly,max,JSON.stringify(payees),status]
+    );
+    await audit(current.org_id,user.id,'agent.settings_changed','agent',id,{
+      name,daily_limit:Number(daily),monthly_limit:Number(monthly),
+      max_payment:Number(max),status
+    });
+    return json(res,200,updated.rows[0]);
+  }
+  if(method==='GET' && p==='/api/policies') {
+    const ids=await getOrgIds(user); const r=ids.length?await pool.query('SELECT * FROM policies WHERE org_id=ANY($1::uuid[]) ORDER BY created_at DESC',[ids]):{rows:[]};
+    return json(res,200,r.rows);
+  }
+  if(method==='POST' && p==='/api/policies') {
+    const b=await body(req); if(!(await orgAccess(user,b.org_id))) return json(res,403,{error:'Organization access denied'});
+    const doc=b.document||{}; const agentId=b.agent_id||null;
+    if(agentId && !(await pool.query('SELECT 1 FROM agents WHERE id=$1 AND org_id=$2',[agentId,b.org_id])).rowCount) return json(res,400,{error:'Agent does not belong to organization'});
+    const v=await pool.query('SELECT COALESCE(MAX(version),0)+1 v FROM policies WHERE org_id=$1 AND agent_id IS NOT DISTINCT FROM $2',[b.org_id,agentId]);
+    const canonical=JSON.stringify(doc), digest=crypto.createHash('sha256').update(canonical).digest('hex');
+    const id=crypto.randomUUID();
+    await pool.query('INSERT INTO policies(id,org_id,agent_id,version,document,digest,created_by) VALUES($1,$2,$3,$4,$5,$6,$7)',[id,b.org_id,agentId,v.rows[0].v,canonical,digest,user.id]);
+    await audit(b.org_id,user.id,'policy.created','policy',id,{version:v.rows[0].v,digest});
+    return json(res,201,{id,version:v.rows[0].v,digest,note:'Digest only; external signing not implemented in prototype'});
+  }
+  if(method==='GET' && p==='/api/transactions') {
+    const ids=await getOrgIds(user); const r=ids.length?await pool.query(`SELECT t.*,a.name agent_name FROM transactions t JOIN agents a ON a.id=t.agent_id WHERE t.org_id=ANY($1::uuid[]) ORDER BY t.created_at DESC LIMIT 200`,[ids]):{rows:[]};
+    return json(res,200,r.rows);
+  }
+  if(method==='POST' && p==='/api/demo/transactions') {
+    const b=await body(req), org=b.org_id, agent=b.agent_id;
+    if(!(await orgAccess(user,org))) return json(res,403,{error:'Organization access denied'});
+    const amt=amount(b.amount), payee=requireText(b.payee,128), key=requireText(b.idempotency_key||crypto.randomUUID(),128);
+    const existing=await pool.query('SELECT * FROM transactions WHERE org_id=$1 AND idempotency_key=$2',[org,key]);
+    if(existing.rowCount) return json(res,200,existing.rows[0]);
+    const client=await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const ar=await client.query('SELECT * FROM agents WHERE id=$1 AND org_id=$2 FOR UPDATE',[agent,org]);
+      if(!ar.rowCount) throw new Error('Agent not found in organization');
+      const a=ar.rows[0];
+      const spent=await client.query(`SELECT COALESCE(SUM(amount),0) n FROM transactions WHERE agent_id=$1 AND created_at>=date_trunc('day',now()) AND status IN ('settled','signed','reserved')`,[agent]);
+      const month=await client.query(`SELECT COALESCE(SUM(amount),0) n FROM transactions WHERE agent_id=$1 AND created_at>=date_trunc('month',now()) AND status IN ('settled','signed','reserved')`,[agent]);
+      const orgSpend=await client.query(`SELECT COALESCE(SUM(amount),0) n FROM transactions WHERE org_id=$1 AND created_at>=date_trunc('month',now()) AND status IN ('settled','signed','reserved')`,[org]);
+      const reasons=[];
+      if(a.status!=='active') reasons.push('Agent is disabled');
+      if(amt>Number(a.max_payment)) reasons.push('Maximum payment exceeded');
+      if(Number(spent.rows[0].n)+amt>Number(a.daily_limit)) reasons.push('Daily budget exceeded');
+      if(Number(month.rows[0].n)+amt>Number(a.monthly_limit)) reasons.push('Monthly agent budget exceeded');
+      const or=await client.query('SELECT monthly_limit,status FROM orgs WHERE id=$1 FOR UPDATE',[org]);
+      if(or.rows[0].status!=='active') reasons.push('Organization is disabled');
+      if(Number(orgSpend.rows[0].n)+amt>Number(or.rows[0].monthly_limit)) reasons.push('Organization monthly budget exceeded');
+      const allowed=a.allowed_payees||[];
+      if(allowed.length && !allowed.includes(payee)) reasons.push('Payee is not allowlisted');
+      const policy=await client.query(
+        `SELECT document FROM policies WHERE org_id=$1 AND (agent_id=$2 OR agent_id IS NULL)
+         ORDER BY (agent_id IS NOT NULL) DESC, version DESC LIMIT 1`,[org,agent]);
+      if(policy.rowCount) {
+        const doc=policy.rows[0].document||{};
+        const policyMax=Number(doc.max_payment_usd);
+        if(Number.isFinite(policyMax) && policyMax>0 && amt>policyMax) reasons.push('Policy maximum payment exceeded');
+        if(doc.require_allowlisted_payee===true && !allowed.includes(payee)) reasons.push('Policy requires an allowlisted payee');
+        if(Array.isArray(doc.allowed_payees) && !doc.allowed_payees.includes(payee)) reasons.push('Policy payee restriction failed');
+      }
+      const status=reasons.length?'blocked':'settled';
+      const id=crypto.randomUUID();
+      const ins=await client.query(`INSERT INTO transactions(id,org_id,agent_id,amount,payee,status,decision,reason,idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+        [id,org,agent,amt,payee,status,status==='blocked'?'deny':'allow',reasons.join('; ')||'Demo policy checks passed',key]);
+      await client.query('INSERT INTO audit(org_id,actor_id,action,target_type,target_id,details) VALUES($1,$2,$3,$4,$5,$6)',
+        [org,user.id,'demo.transaction.evaluated','transaction',id,JSON.stringify({amount:amt,payee,status,reasons})]);
+      await client.query('COMMIT'); return json(res,201,ins.rows[0]);
+    } catch(e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+  }
+  if(method==='POST' && (m=p.match(/^\/api\/agents\/([0-9a-f-]+)\/kill$/))) {
+    const id=m[1], r=await pool.query('SELECT org_id FROM agents WHERE id=$1',[id]);
+    if(!r.rowCount || !(await orgAccess(user,r.rows[0].org_id))) return json(res,404,{error:'Agent not found'});
+    await pool.query('UPDATE agents SET status=\'disabled\' WHERE id=$1',[id]); await audit(r.rows[0].org_id,user.id,'agent.kill_switch','agent',id,{});
+    return json(res,200,{ok:true,status:'disabled'});
+  }
+  if(method==='POST' && (m=p.match(/^\/api\/orgs\/([0-9a-f-]+)\/kill$/))) {
+    const id=m[1]; if(!(await orgAccess(user,id))) return json(res,403,{error:'Organization access denied'});
+    await pool.query('UPDATE orgs SET status=\'disabled\' WHERE id=$1',[id]); await pool.query('UPDATE agents SET status=\'disabled\' WHERE org_id=$1',[id]);
+    await audit(id,user.id,'organization.kill_switch','organization',id,{});
+    return json(res,200,{ok:true,status:'disabled'});
+  }
+  if(method==='GET' && p==='/api/audit') {
+    const ids=await getOrgIds(user); const r=ids.length?await pool.query(`SELECT a.*,u.email actor_email FROM audit a LEFT JOIN users u ON u.id=a.actor_id WHERE a.org_id=ANY($1::uuid[]) ORDER BY a.created_at DESC LIMIT 200`,[ids]):{rows:[]};
+    return json(res,200,r.rows);
+  }
+  if(method==='GET' && p==='/api/platform/analytics') {
+    if(user.role!=='platform_admin') return json(res,403,{error:'Platform admin only'});
+    const [users,orgs,agents,tx,events]=await Promise.all([
+      pool.query('SELECT COUNT(*) n FROM users'),pool.query('SELECT COUNT(*) n FROM orgs'),
+      pool.query('SELECT COUNT(*) n FROM agents'),pool.query('SELECT COUNT(*) n FROM transactions'),
+      pool.query('SELECT COUNT(*) n FROM gateway_events')
+    ]);
+    return json(res,200,{users:users.rows[0].n,organizations:orgs.rows[0].n,agents:agents.rows[0].n,transactions:tx.rows[0].n,gateway_events:events.rows[0].n});
+  }
+  return json(res,404,{error:'Not found'});
+}
+const server=http.createServer(async(req,res)=>{
+  try { await route(req,res); }
+  catch(e){ console.error(e); if(!res.headersSent) json(res,400,{error:e.message||'Request failed'}); else res.destroy(); }
+});
+await initDb();
+server.listen(PORT,'0.0.0.0',()=>console.log(`SpendGuard Cloud listening on ${PORT}`));
+process.on('SIGTERM',async()=>{server.close();await pool.end();process.exit(0);});
