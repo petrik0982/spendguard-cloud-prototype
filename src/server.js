@@ -583,7 +583,7 @@ async function route(req,res) {
     });
   }
   if(method==='GET' && p==='/api/agents') {
-    const ids=await getOrgIds(user); const r=ids.length?await pool.query('SELECT a.id,a.org_id,a.name,a.team,a.environment,a.wallet,a.daily_limit,a.monthly_limit,a.max_payment,a.allowed_payees,a.status,a.created_at,a.last_seen_at,a.reported_version,a.runtime_status,CASE WHEN a.last_seen_at>=now()-interval '2 minutes' THEN 'online' ELSE 'offline' END AS connection_state,o.name org_name FROM agents a JOIN orgs o ON o.id=a.org_id WHERE a.org_id=ANY($1::uuid[]) ORDER BY a.created_at DESC',[ids]):{rows:[]};
+    const ids=await getOrgIds(user); const r=ids.length?await pool.query(`SELECT a.id,a.org_id,a.name,a.team,a.environment,a.wallet,a.daily_limit,a.monthly_limit,a.max_payment,a.allowed_payees,a.status,a.created_at,a.last_seen_at,a.reported_version,a.runtime_status,CASE WHEN a.last_seen_at>=now()-interval '2 minutes' THEN 'online' ELSE 'offline' END AS connection_state,o.name org_name FROM agents a JOIN orgs o ON o.id=a.org_id WHERE a.org_id=ANY($1::uuid[]) ORDER BY a.created_at DESC`,[ids]):{rows:[]};
     return json(res,200,r.rows);
   }
   if(method==='POST' && p==='/api/agents') {
