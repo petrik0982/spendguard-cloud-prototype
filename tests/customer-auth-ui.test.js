@@ -1,0 +1,27 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+
+test('customer portal exposes email sign-in and registration', async () => {
+  const app = await fs.readFile(new URL('../public/customer/app.js', import.meta.url), 'utf8');
+  assert.match(app, /\/api\/auth\/login/);
+  assert.match(app, /\/api\/auth\/register/);
+  assert.match(app, /\/api\/auth\/verify-email/);
+  assert.match(app, /\/api\/invitations\/accept/);
+  assert.match(app, /data-auth-mode="register"/);
+  assert.match(app, /autocomplete="email"/);
+});
+
+test('customer portal keeps invitation acceptance tied to authenticated session', async () => {
+  const app = await fs.readFile(new URL('../public/customer/app.js', import.meta.url), 'utf8');
+  assert.match(app, /credentials:'same-origin'/);
+  assert.match(app, /finishAuthentication\(\)/);
+  assert.match(app, /new URLSearchParams\(location.search\)/);
+  assert.match(app, /invited email address/i);
+});
+
+test('customer portal clearly labels the authenticated workspace data as preview', async () => {
+  const app = await fs.readFile(new URL('../public/customer/app.js', import.meta.url), 'utf8');
+  assert.match(app, /illustrative sample content/i);
+  assert.match(app, /Google sign-in will be added in the next authentication slice/i);
+});

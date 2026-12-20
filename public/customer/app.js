@@ -29,4 +29,33 @@ function featurePage(key){const v=views[key];let cards={agents:[['Connected agen
 let data=cards[key]||cards.settings;return heading(v)+'<div class="feature-grid">'+data.map(x=>'<article class="feature"><h3>'+x[0]+'</h3><p>'+x[1]+'</p><span class="feature-tag">CUSTOMER WORKSPACE</span></article>').join('')+'</div>'+demoNotice}
 function transactions(){return heading(views.transactions)+table(['REFERENCE','AGENT','AMOUNT','DECISION','TIME'],[['TX-10482','Research Agent 01','$0.80','<span class="pill allowed">Recorded · demo</span>','Dec 20 · 09:39'],['TX-10481','Research Agent 03','$12.40','<span class="pill blocked">Blocked · demo</span>','Dec 20 · 09:42'],['TX-10480','Data Agent 02','$4.20','<span class="pill pending">Review · demo</span>','Dec 20 · 09:31']])+demoNotice}
 function render(key){const v=views[key]||views.overview;$('#crumb').textContent=v.title;$('#content').innerHTML=key==='overview'?overview():key==='transactions'?transactions():featurePage(key);document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===key));$('#content').querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',()=>render(b.dataset.view)))}
-$('#nav').addEventListener('click',e=>{const b=e.target.closest('[data-view]');if(b)render(b.dataset.view)});document.querySelectorAll('nav:not(#nav) [data-view]').forEach(b=>b.addEventListener('click',()=>render(b.dataset.view)));render('overview');
+$('#nav').addEventListener('click',e=>{const b=e.target.closest('[data-view]');if(b)render(b.dataset.view)});document.querySelectorAll('nav:not(#nav) [data-view]').forEach(b=>b.addEventListener('click',()=>render(b.dataset.view)));
+const authApi=async(path,data)=>{const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify(data||{})});const payload=await response.json().catch(()=>({error:'Unexpected server response'}));if(!response.ok)throw new Error(payload.error||'Request failed');return payload};
+function authScreen(message='',invite=false){
+  $('#content').innerHTML='<section class="auth-shell"><div class="auth-card"><div class="auth-brand"><span class="mark">S</span><div><b>SpendGuard</b><small>CUSTOMER WORKSPACE</small></div></div><div class="eyebrow">SECURE CUSTOMER ACCESS</div><h1>Welcome to SpendGuard</h1><p class="auth-intro">'+(invite?'Sign in or create an account using the email address that received this invitation.':'Sign in to your customer workspace or create a new organization.')+'</p><div class="auth-tabs"><button type="button" class="selected" data-auth-mode="login">Sign in</button><button type="button" data-auth-mode="register">Create account</button></div><form id="auth-form"><label>Email address<input name="email" type="email" autocomplete="email" required maxlength="254"></label><label class="register-only" hidden>Organization name<input name="organization_name" autocomplete="organization" maxlength="120"></label><label>Password<input name="password" type="password" autocomplete="current-password" minlength="12" required maxlength="256"></label><button class="auth-submit" type="submit">Sign in</button></form><p class="auth-message" role="status">'+escapeAuthText(message)+'</p><p class="auth-footnote">Email verification is required before a new account can access SpendGuard. Google sign-in will be added in the next authentication slice.</p></div></section>';
+  let mode='login';
+  const form=$('#auth-form'), submit=form.querySelector('.auth-submit'), org=form.querySelector('.register-only'), pass=form.querySelector('[name=password]');
+  const setMode=value=>{mode=value;document.querySelectorAll('[data-auth-mode]').forEach(b=>b.classList.toggle('selected',b.dataset.authMode===mode));org.hidden=mode!=='register';org.querySelector('input').required=mode==='register';pass.autocomplete=mode==='register'?'new-password':'current-password';submit.textContent=mode==='register'?'Create account':'Sign in';};
+  document.querySelectorAll('[data-auth-mode]').forEach(b=>b.addEventListener('click',()=>setMode(b.dataset.authMode)));
+  form.addEventListener('submit',async e=>{e.preventDefault();submit.disabled=true;const status=$('.auth-message');status.textContent='Please wait…';try{const values=Object.fromEntries(new FormData(form));if(mode==='register'){await authApi('/api/auth/register',{email:values.email,password:values.password,organization_name:values.organization_name});status.textContent='Verification email sent. Open the link in your email to activate your account.';}else{await authApi('/api/auth/login',{email:values.email,password:values.password});await finishAuthentication();}}catch(error){status.textContent=error.message;}finally{submit.disabled=false;}});
+}
+function escapeAuthText(value){return String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+async function finishAuthentication(){
+  const invite=new URLSearchParams(location.search).get('invite');
+  if(invite){await authApi('/api/invitations/accept',{token:invite});history.replaceState({},'',location.pathname);}
+  const me=await fetch('/api/me',{credentials:'same-origin'});if(!me.ok)throw new Error('Your session could not be verified. Please sign in again.');
+  const user=await me.json();
+  document.body.classList.add('authenticated');
+  const top=$('.top-right');if(top&&!$('#customer-logout')){const b=document.createElement('button');b.id='customer-logout';b.className='logout-button';b.textContent='Sign out';b.addEventListener('click',async()=>{try{await authApi('/api/auth/logout',{});}finally{location.reload();}});top.prepend(b);}
+  const crumb=$('.crumb');if(crumb)crumb.insertAdjacentHTML('beforeend',' <span>/</span> <b>'+escapeAuthText(user.email)+'</b>');
+  render('overview');
+}
+async function bootCustomerAuth(){
+  const params=new URLSearchParams(location.search),verify=params.get('verify'),invite=params.get('invite');
+  if(verify){$('#content').innerHTML='<section class="auth-shell"><div class="auth-card"><h1>Verifying your email…</h1><p class="auth-message">Please wait while we securely activate your workspace.</p></div></section>';try{await authApi('/api/auth/verify-email',{token:verify});history.replaceState({},'',location.pathname);await finishAuthentication();}catch(error){authScreen(error.message,Boolean(invite));}return;}
+  const session=await fetch('/api/me',{credentials:'same-origin'}).catch(()=>null);
+  if(session&&session.ok){if(invite){try{await authApi('/api/invitations/accept',{token:invite});history.replaceState({},'',location.pathname);}catch(error){authScreen(error.message,true);return;}}await finishAuthentication();return;}
+  authScreen(invite?'You have an organization invitation. Sign in with the invited email address to accept it.':'',Boolean(invite));
+}
+bootCustomerAuth();
+
