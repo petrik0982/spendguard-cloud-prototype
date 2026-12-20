@@ -27,3 +27,12 @@ test('verification and invitation tokens are hashed in storage', async () => {
   assert.match(server, /30 minutes/, "verification token expiry must be 30 minutes");
   assert.match(server, /interval '7 days'/);
 });
+
+
+test('Google OAuth identity state preserves invitation through the provider redirect', async () => {
+  const server = await fs.readFile(new URL('../src/server.js', import.meta.url), 'utf8');
+  assert.match(server, /invite:invite&&invite\.length<=128\?invite:null/);
+  assert.match(server, /completeGoogleLogin\(identity,res,inviteToken\)/);
+  assert.match(server, /searchParams\.set\('invite',inviteToken\)/);
+  assert.match(server, /set-cookie':cookies/);
+});
