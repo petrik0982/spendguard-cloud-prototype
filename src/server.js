@@ -72,6 +72,39 @@ async function route(req,res) {
   const p=url.pathname, method=req.method;
   if(method==='GET' && p==='/healthz') return json(res,200,{ok:true,service:'spendguard-cloud',mode:'demo'});
   if(method==='GET' && staticFile(res,p)) return;
+  if(method==='POST' && p==='/api/auth/register') {
+    const b=await body(req);
+    const email=requireText(b.email,254).toLowerCase();
+    const password=String(b.password||'');
+    const organizationName=requireText(b.organization_name,120);
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(res,400,{error:'A valid email address is required'});
+    if(password.length<12 || password.length>256) return json(res,400,{error:'Password must be between 12 and 256 characters'});
+    const client=await pool.connect();
+    const userId=crypto.randomUUID(), orgId=crypto.randomUUID();
+    const passwordHash=await hashPassword(password);
+    const token=crypto.randomBytes(32).toString('base64url');
+    try {
+      await client.query('BEGIN');
+      const existing=await client.query('SELECT 1 FROM users WHERE email=$1',[email]);
+      if(existing.rowCount) {
+        await client.query('ROLLBACK');
+        return json(res,409,{error:'An account with this email already exists. Please sign in.'});
+      }
+      await client.query("INSERT INTO users(id,email,password_hash,role) VALUES($1,$2,$3,'member')",[userId,email,passwordHash]);
+      await client.query('INSERT INTO orgs(id,name,owner_id) VALUES($1,$2,$3)',[orgId,organizationName,userId]);
+      await client.query("INSERT INTO memberships(org_id,user_id,role) VALUES($1,$2,'owner')",[orgId,userId]);
+      await client.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '12 hours')",[tokenHash(token),userId]);
+      await client.query('INSERT INTO audit(org_id,actor_id,action,target_type,target_id,details) VALUES($1,$2,$3,$4,$5,$6)',
+        [orgId,userId,'organization.created','organization',orgId,JSON.stringify({name:organizationName,source:'self_service_registration'})]);
+      await client.query('COMMIT');
+    } catch(e) {
+      await client.query('ROLLBACK');
+      if(e.code==='23505') return json(res,409,{error:'An account with this email already exists. Please sign in.'});
+      throw e;
+    } finally { client.release(); }
+    res.writeHead(201,{'content-type':'application/json','set-cookie':`sg_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${process.env.NODE_ENV==='production'?'; Secure':''}`,'cache-control':'no-store'});
+    return res.end(JSON.stringify({ok:true,user:{id:userId,email},organization:{id:orgId,name:organizationName,role:'owner'}}));
+  }
   if(method==='POST' && p==='/api/auth/login') {
     const b=await body(req), email=requireText(b.email,254).toLowerCase();
     const r=await pool.query('SELECT * FROM users WHERE email=$1',[email]);
@@ -184,6 +217,47 @@ async function route(req,res) {
     return json(res,200,updated.rows[0]);
   }
 
+  if(method==='POST' && (m=p.match(/^\/api\/orgs\/([0-9a-f-]+)\/invitations$/))) {
+    const orgId=m[1], b=await body(req);
+    if(!(await orgManageAccess(user,orgId))) return json(res,404,{error:'Organization not found'});
+    const email=requireText(b.email,254).toLowerCase();
+    const role=String(b.role||'viewer');
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(res,400,{error:'A valid email address is required'});
+    if(!['admin','finance','security','viewer'].includes(role)) return json(res,400,{error:'Invalid invitation role'});
+    const token=crypto.randomBytes(32).toString('base64url');
+    const id=crypto.randomUUID();
+    await pool.query(`INSERT INTO organization_invitations(id,org_id,email,role,token_hash,invited_by,expires_at)
+      VALUES($1,$2,$3,$4,$5,$6,now()+interval '7 days')`,
+      [id,orgId,email,role,tokenHash(token),user.id]);
+    await audit(orgId,user.id,'organization.invitation_created','invitation',id,{email,role});
+    return json(res,201,{id,email,role,token,expires_in_days:7,
+      warning:'Invitation token is shown once. Deliver it to the invitee through a trusted channel.'});
+  }
+  if(method==='POST' && p==='/api/invitations/accept') {
+    const b=await body(req), token=requireText(b.token,128);
+    const client=await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const found=await client.query(`SELECT i.id,i.org_id,i.email,i.role,o.name AS org_name
+        FROM organization_invitations i JOIN orgs o ON o.id=i.org_id
+        WHERE i.token_hash=$1 AND i.accepted_at IS NULL AND i.expires_at>now()
+        FOR UPDATE OF i`,[tokenHash(token)]);
+      if(!found.rowCount || found.rows[0].email.toLowerCase()!==user.email.toLowerCase()) {
+        await client.query('ROLLBACK');
+        return json(res,400,{error:'Invitation is invalid, expired, already used, or belongs to another email'});
+      }
+      const invitation=found.rows[0];
+      await client.query('INSERT INTO memberships(org_id,user_id,role) VALUES($1,$2,$3) ON CONFLICT(org_id,user_id) DO NOTHING',
+        [invitation.org_id,user.id,invitation.role]);
+      await client.query('UPDATE organization_invitations SET accepted_at=now(),accepted_by=$2 WHERE id=$1',
+        [invitation.id,user.id]);
+      await client.query('INSERT INTO audit(org_id,actor_id,action,target_type,target_id,details) VALUES($1,$2,$3,$4,$5,$6)',
+        [invitation.org_id,user.id,'organization.invitation_accepted','invitation',invitation.id,JSON.stringify({role:invitation.role})]);
+      await client.query('COMMIT');
+      return json(res,200,{ok:true,organization:{id:invitation.org_id,name:invitation.org_name,role:invitation.role}});
+    } catch(e) { await client.query('ROLLBACK'); throw e; }
+    finally { client.release(); }
+  }
   const orgId=url.searchParams.get('org_id') || (p.match(/^\/api\/orgs\/([^/]+)/)?.[1] ?? null);
   if(orgId && !(await orgAccess(user,orgId))) return json(res,403,{error:'Organization access denied'});
   if(method==='GET' && p==='/api/overview') {
