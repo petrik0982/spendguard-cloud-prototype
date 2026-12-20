@@ -437,7 +437,7 @@ async function route(req,res) {
       WHERE e.org_id=ANY($1::uuid[]) AND e.agent_id IS NOT NULL ORDER BY e.received_at DESC LIMIT 200`,[ids]):{rows:[]};
     return json(res,200,r.rows);
   }
-  if(method==='POST' && (m=p.match(/^\\/api\\/agents\\/([0-9a-f-]+)\\/enrollment-token$/))) {
+  if(method==='POST' && (m=p.match(/^\/api\/agents\/([0-9a-f-]+)\/enrollment-token$/))) {
     const id=m[1];
     const found=await pool.query('SELECT id,org_id,status FROM agents WHERE id=$1',[id]);
     if(!found.rowCount || !(await orgManageAccess(user,found.rows[0].org_id))) return json(res,404,{error:'Agent not found'});
