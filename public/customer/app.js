@@ -48,10 +48,10 @@ function escapeAuthText(value){return String(value).replace(/[&<>"']/g,c=>({'&':
 async function finishAuthentication(){
   const invite=new URLSearchParams(location.search).get('invite');
   if(invite){await authApi('/api/invitations/accept',{token:invite});history.replaceState({},'',location.pathname);}
-  const me=await fetch('/api/me',{credentials:'same-origin'});if(!me.ok)throw new Error('Your session could not be verified. Please sign in again.');
+  const me=await fetch('/api/me',{credentials:'same-origin',cache:'no-store'});if(!me.ok)throw new Error('Your session could not be verified. Please sign in again.');
   const user=await me.json();
   document.body.classList.add('authenticated');
-  const top=$('.top-right');if(top&&!$('#customer-logout')){const b=document.createElement('button');b.id='customer-logout';b.className='logout-button';b.textContent='Sign out';b.addEventListener('click',async()=>{try{await authApi('/api/auth/logout',{});}finally{location.reload();}});top.prepend(b);}
+  const top=$('.top-right');if(top&&!$('#customer-logout')){const b=document.createElement('button');b.id='customer-logout';b.className='logout-button';b.textContent='Sign out';b.addEventListener('click',async()=>{b.disabled=true;try{await authApi('/api/auth/logout',{});document.body.classList.remove('authenticated');history.replaceState({},'',location.pathname);authScreen('You have been signed out.');}catch(error){b.disabled=false;alert('Could not sign out: '+error.message);}});top.prepend(b);}
   const crumb=$('.crumb');if(crumb)crumb.insertAdjacentHTML('beforeend',' <span>/</span> <b>'+escapeAuthText(user.email)+'</b>');
   render('overview');
 }
@@ -59,8 +59,16 @@ async function bootCustomerAuth(){
   const params=new URLSearchParams(location.search),verify=params.get('verify'),invite=params.get('invite'),google=params.get('google');
   if(google==='success'&&!invite){history.replaceState({},'',location.pathname);}
   if(verify){$('#content').innerHTML='<section class="auth-shell"><div class="auth-card"><h1>Verifying your email…</h1><p class="auth-message">Please wait while we securely activate your workspace.</p></div></section>';try{await authApi('/api/auth/verify-email',{token:verify});history.replaceState({},'',location.pathname);await finishAuthentication();}catch(error){authScreen(error.message,Boolean(invite));}return;}
-  const session=await fetch('/api/me',{credentials:'same-origin'}).catch(()=>null);
-  if(session&&session.ok){if(invite){try{await authApi('/api/invitations/accept',{token:invite});history.replaceState({},'',location.pathname);}catch(error){authScreen(error.message,true);return;}}await finishAuthentication();return;}
+  let session;
+  try { session=await fetch('/api/me',{credentials:'same-origin',cache:'no-store'}); }
+  catch { authScreen('Could not reach the SpendGuard authentication service. Check your connection and try again.',Boolean(invite)); return; }
+  if(session.ok){
+    try {
+      if(invite){await authApi('/api/invitations/accept',{token:invite});history.replaceState({},'',location.pathname);}
+      await finishAuthentication();
+    } catch(error) { authScreen(error.message,Boolean(invite)); }
+    return;
+  }
   authScreen(invite?'You have an organization invitation. Sign in with the invited email address to accept it.':'',Boolean(invite));
 }
 bootCustomerAuth();
