@@ -77,7 +77,7 @@ function redirectCustomer(res,query){
   res.writeHead(302,{'location':target.toString(),'cache-control':'no-store'});
   res.end();
 }
-async function completeGoogleLogin(identity,res){
+async function completeGoogleLogin(identity,res,inviteToken=null){
   const client=await pool.connect();
   const session=crypto.randomBytes(32).toString('base64url');
   try {
@@ -106,7 +106,9 @@ async function completeGoogleLogin(identity,res){
     await client.query('COMMIT');
   } catch(e) { await client.query('ROLLBACK'); throw e; }
   finally { client.release(); }
-  res.writeHead(302,{'location':'/customer/?google=success','set-cookie':`sg_session=${encodeURIComponent(session)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${process.env.NODE_ENV==='production'?'; Secure':''}`,'cache-control':'no-store'});
+  const cookies=[`sg_session=${encodeURIComponent(session)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${process.env.NODE_ENV==='production'?'; Secure':''}`,oauthStateCookie('',0)];
+  const destination=new URL('/customer/',process.env.PUBLIC_APP_URL||'https://localhost');destination.searchParams.set('google','success');if(inviteToken)destination.searchParams.set('invite',inviteToken);
+  res.writeHead(302,{'location':destination.toString(),'set-cookie':cookies,'cache-control':'no-store'});
   res.end();
 }
 
@@ -176,7 +178,8 @@ async function route(req,res) {
     let redirectUri;
     try { redirectUri=googleRedirectUri(); } catch { return redirectCustomer(res,{google_error:'configuration'}); }
     const state=crypto.randomBytes(32).toString('base64url'), nonce=crypto.randomBytes(32).toString('base64url');
-    const cookie=signedOAuthState({state,nonce,exp:Date.now()+10*60*1000});
+    const invite=url.searchParams.get('invite');
+    const cookie=signedOAuthState({state,nonce,invite:invite&&invite.length<=128?invite:null,exp:Date.now()+10*60*1000});
     const authorization=new URL('https://accounts.google.com/o/oauth2/v2/auth');
     authorization.searchParams.set('client_id',process.env.GOOGLE_CLIENT_ID);
     authorization.searchParams.set('redirect_uri',redirectUri);
@@ -203,8 +206,8 @@ async function route(req,res) {
       if(!tokenResponse.ok) throw new Error('Google token exchange failed');
       const tokenData=await tokenResponse.json();
       const identity=await verifyGoogleIdToken(tokenData.id_token,stateData.nonce);
-      await completeGoogleLogin(identity,res);
-      res.setHeader('set-cookie',clearState);
+      const inviteToken=typeof stateData.invite==='string'&&stateData.invite.length<=128?stateData.invite:null;
+      await completeGoogleLogin(identity,res,inviteToken);
       return;
     } catch(error) {
       console.error('Google OAuth callback failed:',error.message);
