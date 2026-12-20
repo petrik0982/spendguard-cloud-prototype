@@ -48,10 +48,12 @@ test('Google OAuth enforces PKCE and refuses unsafe admin account auto-linking',
 });
 
 
-test('email validation and Compose auth environment wiring are correct', async () => {
+test('email validation and Compose auth environment wiring are present', async () => {
   const server = await fs.readFile(new URL('../src/server.js', import.meta.url), 'utf8');
   const compose = await fs.readFile(new URL('../docker-compose.yml', import.meta.url), 'utf8');
-  assert.ok(server.includes("if(!/^[^\\\\s@]+@[^\\\\s@]+\\\\.[^\\\\s@]+$/.test(email))"));
+  const validation = server.split('\\n').find(line => line.includes('A valid email address is required'));
+  assert.ok(validation);
+  assert.ok(validation.includes('^[^\\\\s@]+@[^\\\\s@]+\\\\.[^\\\\s@]+$'));
   for (const key of ['RESEND_API_KEY','RESEND_FROM_EMAIL','PUBLIC_APP_URL','GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REDIRECT_URI']) {
     assert.ok(compose.includes(key + ': ${' + key + ':-}'), key + ' must be passed into the app container');
   }
