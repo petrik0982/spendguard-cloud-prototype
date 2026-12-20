@@ -42,3 +42,17 @@ test('Google sign-in preserves organization invitation tokens across OAuth', asy
   assert.match(app, /googleHref=invite&&inviteToken\?/);
   assert.match(app, /api\/auth\/google\?invite=/);
 });
+
+test('customer route without trailing slash redirects to the canonical portal path', async () => {
+  const server = await fs.readFile(new URL('../src/server.js', import.meta.url), 'utf8');
+  assert.match(server, /p==='\/customer'.*location':'\/customer\//);
+});
+
+test('customer portal starts in an authentication loading state and handles session lookup failures', async () => {
+  const html = await fs.readFile(new URL('../public/customer/index.html', import.meta.url), 'utf8');
+  const app = await fs.readFile(new URL('../public/customer/app.js', import.meta.url), 'utf8');
+  assert.match(html, /Loading your workspace/);
+  assert.match(html, /JavaScript is required to sign in/);
+  assert.match(app, /Could not reach the SpendGuard authentication service/);
+  assert.match(app, /authScreen\('You have been signed out\.'/);
+});
