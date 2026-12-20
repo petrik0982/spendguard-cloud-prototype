@@ -24,6 +24,6 @@ test('verification and invitation tokens are hashed in storage', async () => {
   assert.match(db, /email_verification_tokens/);
   assert.match(db, /organization_invitations/);
   assert.match(server, /tokenHash\(token\)/);
-  assert.match(server, /interval \'30 minutes\'/);
+  assert.ok(server.includes("interval \'30 minutes\'"), "verification token expiry must be 30 minutes");
   assert.match(server, /interval '7 days'/);
 });
