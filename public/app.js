@@ -41,34 +41,46 @@ async function render(){
  try {
   if(tab==='overview'){
    const d=await api('/overview');
-   const remaining=Math.max(0,Number(d.organization_budget||0)-Number(d.organization_used||0));
-   const gwLabel=({no_events:'Нет событий',recent_activity:'Недавняя активность',stale:'Давно не было событий'})[d.gateway?.state]||'Нет данных';
-   v.innerHTML=`<h2>Обзор</h2>
-   <p class="intro">Расходы, бюджеты, агенты и поступление событий Guard.</p>
-   <div class="grid">
-   ${[['Расходы за всё время',money(d.spend)],['Зарезервировано',money(d.reserved)],
-   ['Активные агенты',d.agents],['Заблокированные операции',d.blocked],
-   ['Всего операций',d.transactions],['Организации',d.orgs],
-   ['Бюджет организаций / месяц',money(d.organization_budget)],
-   ['Использовано в этом месяце',money(d.organization_used)],
-   ['Остаток бюджета организаций',money(remaining)],
-   ['Месячные лимиты агентов суммарно',money(d.agent_budget)],
-   ['События Gateway за 24 часа',d.gateway?.events_24h||0],
-   ['Всего событий Gateway',d.gateway?.total_events||0]]
-   .map(x=>`<div class="metric"><span>${x[0]}</span><strong>${x[1]}</strong></div>`).join('')}
-   </div>
-   <div class="panel"><h3>Gateway</h3>
-   <p><span class="tag">${esc(gwLabel)}</span></p>
-   <p class="muted">Последнее событие: ${d.gateway?.last_event_at?new Date(d.gateway.last_event_at).toLocaleString('ru-RU'):'ещё не поступало'}.</p>
-   <p class="muted">Статус отражает время последнего события, а не проверку сетевого соединения агента.</p></div>
-   <h3>Последние события</h3>
-   ${table(['Время','Организация','Агент','Тип','Stream / seq'],
-     (d.recent_events||[]).map(e=>[
-       new Date(e.received_at).toLocaleString('ru-RU'),esc(e.org_name),
-       esc(e.agent_name),esc(e.event_type),
-       esc(`${e.payload?.stream||'—'} / ${e.payload?.seq??'—'}`)
-     ]))}
-   <p class="muted">Это демонстрационные данные. Они не подтверждают расчёты в блокчейне.</p>`;
+   const orgBudget=Number(d.organization_budget||0);
+   const orgUsed=Number(d.organization_used||0);
+   const remaining=Math.max(0,orgBudget-orgUsed);
+   const ratio=orgBudget>0?orgUsed/orgBudget*100:0;
+   const pct=Math.max(0,Math.min(100,ratio));
+   const activeAgents=agents.filter(a=>a.status==='active').length;
+   const disabledAgents=agents.length-activeAgents;
+   const gwState=d.gateway?.state||'no_events';
+   const gwLabel=({no_events:'Нет событий',recent_activity:'Недавняя активность',stale:'Давно не было событий'})[gwState]||'Нет данных';
+   const gwClass=gwState==='recent_activity'?'good':gwState==='stale'?'warn':'neutral';
+   const alerts=[];
+   if(orgBudget>0&&ratio>=100) alerts.push({level:'critical',title:'Месячный бюджет исчерпан',text:'Учтённое использование достигло или превысило общий бюджет организаций.'});
+   else if(orgBudget>0&&ratio>=80) alerts.push({level:'warn',title:'Высокое использование бюджета',text:'Использовано не менее 80% суммарного месячного бюджета организаций.'});
+   if(disabledAgents>0) alerts.push({level:'warn',title:'Есть остановленные агенты',text:disabledAgents+' из '+agents.length+' агентов не имеют статуса active.'});
+   if(gwState==='stale') alerts.push({level:'warn',title:'Давно не поступали события Gateway',text:'Это сигнал о свежести телеметрии, а не подтверждение недоступности агента.'});
+   if(gwState==='no_events') alerts.push({level:'neutral',title:'События Gateway ещё не поступали',text:'Проверьте интеграцию, когда будете готовы подключить Agent.'});
+   if(!alerts.length) alerts.push({level:'good',title:'Критичных сигналов по доступным данным нет',text:'Это не является проверкой состояния локального Guard или Signer.'});
+   const budgetMarkup=orgBudget>0
+    ? '<div class="budget-track" role="progressbar" aria-label="Использование месячного бюджета организаций" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(Math.min(100,ratio))+'"><span class="budget-fill '+(ratio>=100?'critical':ratio>=80?'warn':'')+'" style="width:'+pct.toFixed(1)+'%"></span></div>'
+    : '<div class="budget-empty">Месячный бюджет не задан</div>';
+   const alertMarkup=alerts.map(x=>'<article class="signal '+x.level+'"><span class="signal-dot" aria-hidden="true"></span><div><strong>'+esc(x.title)+'</strong><p>'+esc(x.text)+'</p></div></article>').join('');
+   const agentMarkup=agents.slice(0,6).map(a=>'<div class="agent-row"><div class="agent-identity"><strong>'+esc(a.name)+'</strong><span>'+esc(a.org_name)+'</span></div><span class="status-pill '+(a.status==='active'?'active':'disabled')+'">'+(a.status==='active'?'Активен':'Остановлен')+'</span></div>').join('')||'<p class="muted">Агенты пока не зарегистрированы.</p>';
+   v.innerHTML='<div class="overview-heading"><div><p class="eyebrow">SPENDGUARD / CONTROL PLANE</p><h2>Обзор</h2><p class="intro">Расходы, бюджетные ограничения и события, наблюдаемые Cloud.</p></div><span class="demo-badge">DEMO MODE</span></div>'+
+   '<div class="overview-kpis">'+
+    '<article class="kpi-card"><span>Расходы за всё время</span><strong>'+money(d.spend)+'</strong><small>Статусы settled / signed</small></article>'+
+    '<article class="kpi-card"><span>Зарезервировано</span><strong>'+money(d.reserved)+'</strong><small>Ожидающие суммы</small></article>'+
+    '<article class="kpi-card"><span>Активные агенты</span><strong>'+Number(d.agents||0)+'</strong><small>'+agents.length+' зарегистрировано</small></article>'+
+    '<article class="kpi-card"><span>Заблокированные операции</span><strong>'+Number(d.blocked||0)+'</strong><small>По данным Cloud ledger</small></article>'+
+   '</div>'+
+   '<div class="overview-columns"><section class="dashboard-card budget-card"><div class="card-heading"><div><p class="eyebrow">BUDGET CONTROL</p><h3>Месячный бюджет организаций</h3></div><span class="status-pill '+(ratio>=100?'disabled':ratio>=80?'warning':'active')+'">'+(orgBudget>0?Math.round(ratio)+'% использовано':'Нет лимита')+'</span></div>'+
+   '<div class="budget-numbers"><div><span>Использовано</span><strong>'+money(orgUsed)+'</strong></div><div><span>Остаток</span><strong>'+money(remaining)+'</strong></div><div><span>Лимит</span><strong>'+money(orgBudget)+'</strong></div></div>'+budgetMarkup+
+   '<p class="card-footnote">Использование рассчитывается по операциям текущего месяца со статусами settled, signed и reserved. Сумма бюджетов агентов не прибавляется к бюджету организации.</p></section>'+
+   '<section class="dashboard-card gateway-card"><div class="card-heading"><div><p class="eyebrow">EVENT TELEMETRY</p><h3>Gateway</h3></div><span class="status-pill '+gwClass+'">'+esc(gwLabel)+'</span></div>'+
+   '<div class="gateway-stats"><div><strong>'+Number(d.gateway?.events_24h||0)+'</strong><span>Событий за 24 часа</span></div><div><strong>'+Number(d.gateway?.total_events||0)+'</strong><span>Всего событий</span></div></div>'+
+   '<p class="card-footnote">Последнее событие: '+(d.gateway?.last_event_at?esc(new Date(d.gateway.last_event_at).toLocaleString('ru-RU')):'ещё не поступало')+'. Свежесть телеметрии не доказывает сетевую доступность Agent или выполнение Guard.</p></section></div>'+
+   '<div class="overview-columns lower"><section class="dashboard-card"><div class="card-heading"><div><p class="eyebrow">ATTENTION</p><h3>Сигналы и предупреждения</h3></div><span class="muted">'+alerts.length+' сигнал(ов)</span></div><div class="signals">'+alertMarkup+'</div></section>'+
+   '<section class="dashboard-card"><div class="card-heading"><div><p class="eyebrow">AGENT INVENTORY</p><h3>Состояние агентов</h3></div><span class="muted">'+activeAgents+' активных / '+agents.length+' всего</span></div><div class="agent-list">'+agentMarkup+'</div></section></div>'+
+   '<section class="dashboard-card events-card"><div class="card-heading"><div><p class="eyebrow">AUDIT STREAM</p><h3>Последние события Gateway</h3></div><span class="muted">До 8 последних</span></div>'+
+   table(['Время','Организация','Агент','Тип события','Stream / seq'],(d.recent_events||[]).map(e=>[esc(new Date(e.received_at).toLocaleString('ru-RU')),esc(e.org_name),esc(e.agent_name),esc(e.event_type),esc((e.payload?.stream||'—')+' / '+(e.payload?.seq??'—'))]))+
+   '<p class="card-footnote">Это события, принятые Cloud. Они не являются независимым подтверждением блокчейн-расчётов или локального enforcement. Демонстрационные операции отображаются отдельно.</p></section>';
   }
   if(tab==='orgs'){
    v.innerHTML=`<h2>Организации</h2><p class="intro">Рабочие пространства и месячные бюджеты.</p><div class="panel"><h3>Создать организацию</h3><form id="orgForm">${textField('name','Название организации','Например, Marketing Team')}${amountField('monthly_limit','Месячный бюджет организации','1000','Максимальная сумма расходов всех агентов организации за календарный месяц.') }<button>Создать организацию</button><p id="orgMsg" class="notice" aria-live="polite"></p></form></div>${table(['Организация','Статус','Месячный бюджет','Действие'],orgs.map(o=>[esc(o.name),`<span class="tag">${esc(o.status)}</span>`,money(o.monthly_limit),`<button class="secondary" data-org-edit="${o.id}">Изменить бюджет</button>`]))}`;
