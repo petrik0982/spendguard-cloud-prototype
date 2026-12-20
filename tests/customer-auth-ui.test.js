@@ -56,3 +56,12 @@ test('customer portal starts in an authentication loading state and handles sess
   assert.match(app, /Could not reach the SpendGuard authentication service/);
   assert.match(app, /authScreen\('You have been signed out\.'/);
 });
+
+test('customer portal hides demo dashboard chrome until authentication succeeds', async () => {
+  const css = await fs.readFile(new URL('../public/customer/style.css', import.meta.url), 'utf8');
+  const app = await fs.readFile(new URL('../public/customer/app.js', import.meta.url), 'utf8');
+  assert.match(css, /body:not\(\.authenticated\) \.sidebar[^}]*display:none/);
+  assert.match(css, /body:not\(\.authenticated\) \.topbar[^}]*display:none/);
+  assert.match(css, /body:not\(\.authenticated\) footer[^}]*display:none/);
+  assert.match(app, /document\.body\.classList\.add\('authenticated'\)/);
+});
