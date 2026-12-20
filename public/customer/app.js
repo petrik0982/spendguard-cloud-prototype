@@ -34,16 +34,13 @@ const authApi=async(path,data)=>{const response=await fetch(path,{method:'POST',
 function authScreen(message='',invite=false){
   const inviteToken=new URLSearchParams(location.search).get('invite');
   const googleHref=invite&&inviteToken?'/api/auth/google?invite='+encodeURIComponent(inviteToken):'/api/auth/google';
-  const googleError=new URLSearchParams(location.search).get('google_error');
-  const googleMessage=googleError==='unavailable'?'Google sign-in is not configured yet.':googleError==='cancelled'?'Google sign-in was cancelled.':googleError?'Google sign-in could not be completed. Please try again.':'';
-  message=message||googleMessage;
-  $('#content').innerHTML='<section class="auth-shell"><div class="auth-card"><div class="auth-brand"><span class="mark">S</span><div><b>SpendGuard</b><small>CUSTOMER WORKSPACE</small></div></div><div class="eyebrow">SECURE CUSTOMER ACCESS</div><h1>Welcome to SpendGuard</h1><p class="auth-intro">'+(invite?'Sign in or create an account using the email address that received this invitation.':'Sign in to your customer workspace or create a new organization.')+'</p><a class="google-auth-button" href="'+googleHref+'"><span aria-hidden="true">G</span> Continue with Google</a><div class="auth-divider"><span>or continue with email</span></div><div class="auth-tabs"><button type="button" class="selected" data-auth-mode="login">Sign in</button><button type="button" data-auth-mode="register">Create account</button></div><form id="auth-form"><label>Email address<input name="email" type="email" autocomplete="email" required maxlength="254"></label><label class="register-only" hidden>Organization name<input name="organization_name" autocomplete="organization" maxlength="120"></label><label>Password<input name="password" type="password" autocomplete="current-password" minlength="12" required maxlength="256"></label><button class="auth-submit" type="submit">Sign in</button></form><p class="auth-message" role="status">'+escapeAuthText(message)+'</p><p class="auth-footnote">Email verification is required before a new account can access SpendGuard. Google sign-in uses your verified Google email. Existing verified accounts are linked to the matching email; new Google accounts receive a workspace automatically.</p></div></section>';
-  let mode='login';
-  const form=$('#auth-form'), submit=form.querySelector('.auth-submit'), org=form.querySelector('.register-only'), pass=form.querySelector('[name=password]');
-  const setMode=value=>{mode=value;document.querySelectorAll('[data-auth-mode]').forEach(b=>b.classList.toggle('selected',b.dataset.authMode===mode));org.hidden=mode!=='register';org.querySelector('input').required=mode==='register';pass.autocomplete=mode==='register'?'new-password':'current-password';submit.textContent=mode==='register'?'Create account':'Sign in';};
-  document.querySelectorAll('[data-auth-mode]').forEach(b=>b.addEventListener('click',()=>setMode(b.dataset.authMode)));
-  form.addEventListener('submit',async e=>{e.preventDefault();submit.disabled=true;const status=$('.auth-message');status.textContent='Please wait…';try{const values=Object.fromEntries(new FormData(form));if(mode==='register'){await authApi('/api/auth/register',{email:values.email,password:values.password,organization_name:values.organization_name});status.textContent='Verification email sent. Open the link in your email to activate your account.';}else{await authApi('/api/auth/login',{email:values.email,password:values.password});await finishAuthentication();}}catch(error){status.textContent=error.message;}finally{submit.disabled=false;}});
-}
+  const githubHref=invite&&inviteToken?'/api/auth/github?invite='+encodeURIComponent(inviteToken):'/api/auth/github';
+  const params=new URLSearchParams(location.search),googleError=params.get('google_error'),githubError=params.get('github_error');
+  const providerError=googleError?'Google':githubError?'GitHub':'';
+  const providerStatus=googleError||githubError;
+  const providerMessage=providerStatus==='unavailable'?providerError+' sign-in is not configured yet.':providerStatus==='cancelled'?providerError+' sign-in was cancelled.':providerStatus?providerError+' sign-in could not be completed. Please try again.':'';
+  message=message||providerMessage;
+  $('#content').innerHTML='<section class="auth-shell"><div class="auth-card"><div class="auth-brand"><span class="mark">S</span><div><b>SpendGuard</b><small>CUSTOMER WORKSPACE</small></div></div><div class="eyebrow">SECURE CUSTOMER ACCESS</div><h1>Welcome to SpendGuard</h1><p class="auth-intro">'+(invite?'Continue with the Google or GitHub account matching the invited email address.':'Sign in or create your SpendGuard workspace securely with a trusted identity provider.')+'</p><div class="oauth-buttons"><a class="google-auth-button" href="'+googleHref+'"><span aria-hidden="true">G</span> Continue with Google</a><a class="github-auth-button" href="'+githubHref+'"><span aria-hidden="true">●</span> Continue with GitHub</a></div><p class="auth-message" role="status">'+escapeAuthText(message)+'</p><p class="auth-footnote">New accounts are created only from provider-verified email addresses. Google sign-in uses its verified Google email; GitHub sign-in uses its verified primary email. Existing verified accounts with the same email are linked securely. Email and password registration is currently unavailable.</p></div></section>';
 function escapeAuthText(value){return String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 async function finishAuthentication(){
   const invite=new URLSearchParams(location.search).get('invite');
@@ -56,8 +53,8 @@ async function finishAuthentication(){
   render('overview');
 }
 async function bootCustomerAuth(){
-  const params=new URLSearchParams(location.search),verify=params.get('verify'),invite=params.get('invite'),google=params.get('google');
-  if(google==='success'&&!invite){history.replaceState({},'',location.pathname);}
+  const params=new URLSearchParams(location.search),verify=params.get('verify'),invite=params.get('invite'),google=params.get('google'),github=params.get('github');
+  if((google==='success'||github==='success')&&!invite){history.replaceState({},'',location.pathname);}
   if(verify){$('#content').innerHTML='<section class="auth-shell"><div class="auth-card"><h1>Verifying your email…</h1><p class="auth-message">Please wait while we securely activate your workspace.</p></div></section>';try{await authApi('/api/auth/verify-email',{token:verify});history.replaceState({},'',location.pathname);await finishAuthentication();}catch(error){authScreen(error.message,Boolean(invite));}return;}
   let session;
   try { session=await fetch('/api/me',{credentials:'same-origin',cache:'no-store'}); }

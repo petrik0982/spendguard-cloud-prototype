@@ -36,8 +36,9 @@ function readOAuthState(value){
   if(!safeEqual(signature,expected)) return null;
   try { const data=JSON.parse(Buffer.from(payload,'base64url').toString('utf8')); return data.exp>Date.now()?data:null; } catch { return null; }
 }
-function oauthStateCookie(value,maxAge){
-  return 'sg_google_state='+encodeURIComponent(value)+'; HttpOnly; SameSite=Lax; Path=/api/auth/google; Max-Age='+maxAge+(process.env.NODE_ENV==='production'?'; Secure':'');
+function oauthStateCookie(provider,value,maxAge){
+  if(!['google','github'].includes(provider)) throw new Error('Unsupported OAuth provider');
+  return 'sg_'+provider+'_state='+encodeURIComponent(value)+'; HttpOnly; SameSite=Lax; Path=/api/auth/'+provider+'; Max-Age='+maxAge+(process.env.NODE_ENV==='production'?'; Secure':'');
 }
 async function googleJwks(forceRefresh=false){
   if(!forceRefresh && googleJwksCache.expiresAt>Date.now() && googleJwksCache.keys.length) return googleJwksCache.keys;
@@ -78,12 +79,12 @@ function redirectCustomer(res,query){
   res.writeHead(302,{'location':target.toString(),'cache-control':'no-store'});
   res.end();
 }
-async function completeGoogleLogin(identity,res,inviteToken=null){
+async function completeOAuthLogin(provider,identity,res,inviteToken=null){
   const client=await pool.connect();
   const session=crypto.randomBytes(32).toString('base64url');
   try {
     await client.query('BEGIN');
-    let found=await client.query(`SELECT u.id,u.email,u.role FROM oauth_identities oi JOIN users u ON u.id=oi.user_id WHERE oi.provider='google' AND oi.provider_user_id=$1 FOR UPDATE OF u`,[identity.sub]);
+    let found=await client.query(`SELECT u.id,u.email,u.role FROM oauth_identities oi JOIN users u ON u.id=oi.user_id WHERE oi.provider=$1 AND oi.provider_user_id=$2 FOR UPDATE OF u`,[provider,identity.sub]);
     let user=found.rows[0];
     if(!user){
       const byEmail=await client.query('SELECT id,email,role,email_verified FROM users WHERE lower(email)=lower($1) FOR UPDATE',[identity.email]);
@@ -98,17 +99,17 @@ async function completeGoogleLogin(identity,res,inviteToken=null){
         const orgName=(identity.email.split('@')[0].slice(0,90)||'New')+"'s workspace";
         await client.query('INSERT INTO orgs(id,name,owner_id) VALUES($1,$2,$3)',[orgId,orgName,userId]);
         await client.query("INSERT INTO memberships(org_id,user_id,role) VALUES($1,$2,'owner')",[orgId,userId]);
-        await client.query('INSERT INTO audit(org_id,actor_id,action,target_type,target_id,details) VALUES($1,$2,$3,$4,$5,$6)',[orgId,userId,'organization.created','organization',orgId,JSON.stringify({name:orgName,source:'google_oauth_registration'})]);
+        await client.query('INSERT INTO audit(org_id,actor_id,action,target_type,target_id,details) VALUES($1,$2,$3,$4,$5,$6)',[orgId,userId,'organization.created','organization',orgId,JSON.stringify({name:orgName,source:provider+'_oauth_registration'})]);
         user={id:userId,email:identity.email,role:'member'};
       }
-      await client.query("INSERT INTO oauth_identities(provider,provider_user_id,user_id) VALUES('google',$1,$2)",[identity.sub,user.id]);
+      await client.query('INSERT INTO oauth_identities(provider,provider_user_id,user_id) VALUES($1,$2,$3)',[provider,identity.sub,user.id]);
     }
     await client.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'12 hours\')',[tokenHash(session),user.id]);
     await client.query('COMMIT');
   } catch(e) { await client.query('ROLLBACK'); throw e; }
   finally { client.release(); }
-  const cookies=[`sg_session=${encodeURIComponent(session)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${process.env.NODE_ENV==='production'?'; Secure':''}`,oauthStateCookie('',0)];
-  const destination=new URL('/customer/',process.env.PUBLIC_APP_URL||'https://localhost');destination.searchParams.set('google','success');if(inviteToken)destination.searchParams.set('invite',inviteToken);
+  const cookies=[`sg_session=${encodeURIComponent(session)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${process.env.NODE_ENV==='production'?'; Secure':''}`,oauthStateCookie(provider,'',0)];
+  const destination=new URL('/customer/',process.env.PUBLIC_APP_URL||'https://localhost');destination.searchParams.set(provider,'success');if(inviteToken)destination.searchParams.set('invite',inviteToken);
   res.writeHead(302,{'location':destination.toString(),'set-cookie':cookies,'cache-control':'no-store'});
   res.end();
 }
@@ -194,12 +195,12 @@ async function route(req,res) {
     authorization.searchParams.set('code_challenge',codeChallenge);
     authorization.searchParams.set('code_challenge_method','S256');
     authorization.searchParams.set('prompt','select_account');
-    res.writeHead(302,{'location':authorization.toString(),'set-cookie':oauthStateCookie(cookie,600),'cache-control':'no-store'});return res.end();
+    res.writeHead(302,{'location':authorization.toString(),'set-cookie':oauthStateCookie('google',cookie,600),'cache-control':'no-store'});return res.end();
   }
   if(method==='GET' && p==='/api/auth/google/callback') {
     const stateCookie=parseCookies(req.headers.cookie).sg_google_state;
     const stateData=readOAuthState(stateCookie);
-    const clearState=oauthStateCookie('',0);
+    const clearState=oauthStateCookie('google','',0);
     const callbackState=url.searchParams.get('state');
     if(!stateData||!callbackState||!safeEqual(stateData.state,callbackState)||url.searchParams.has('error')) {
       res.setHeader('set-cookie',clearState);return redirectCustomer(res,{google_error:'cancelled'});
@@ -213,12 +214,72 @@ async function route(req,res) {
       const tokenData=await tokenResponse.json();
       const identity=await verifyGoogleIdToken(tokenData.id_token,stateData.nonce);
       const inviteToken=typeof stateData.invite==='string'&&stateData.invite.length<=128?stateData.invite:null;
-      await completeGoogleLogin(identity,res,inviteToken);
+      await completeOAuthLogin('google',identity,res,inviteToken);
       return;
     } catch(error) {
       console.error('Google OAuth callback failed:',error.message);
       res.setHeader('set-cookie',clearState);
       return redirectCustomer(res,{google_error:'failed'});
+    }
+  }
+  if(method==='GET' && p==='/api/auth/github') {
+    if(!process.env.GITHUB_CLIENT_ID||!process.env.GITHUB_CLIENT_SECRET||!process.env.PUBLIC_APP_URL) return redirectCustomer(res,{github_error:'unavailable'});
+    let redirectUri;
+    try {
+      const configured=process.env.GITHUB_REDIRECT_URI;
+      redirectUri=configured || new URL('/api/auth/github/callback',process.env.PUBLIC_APP_URL).toString();
+      const parsed=new URL(redirectUri);
+      if(process.env.NODE_ENV==='production'&&parsed.protocol!=='https:') throw new Error('GitHub OAuth requires HTTPS in production');
+      redirectUri=parsed.toString();
+    } catch { return redirectCustomer(res,{github_error:'configuration'}); }
+    const state=crypto.randomBytes(32).toString('base64url');
+    const codeVerifier=crypto.randomBytes(48).toString('base64url');
+    const codeChallenge=crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+    const invite=url.searchParams.get('invite');
+    const cookie=signedOAuthState({state,codeVerifier,invite:invite&&invite.length<=128?invite:null,exp:Date.now()+10*60*1000});
+    const authorization=new URL('https://github.com/login/oauth/authorize');
+    authorization.searchParams.set('client_id',process.env.GITHUB_CLIENT_ID);
+    authorization.searchParams.set('redirect_uri',redirectUri);
+    authorization.searchParams.set('scope','read:user user:email');
+    authorization.searchParams.set('state',state);
+    authorization.searchParams.set('code_challenge',codeChallenge);
+    authorization.searchParams.set('code_challenge_method','S256');
+    res.writeHead(302,{'location':authorization.toString(),'set-cookie':oauthStateCookie('github',cookie,600),'cache-control':'no-store'});return res.end();
+  }
+  if(method==='GET' && p==='/api/auth/github/callback') {
+    const stateCookie=parseCookies(req.headers.cookie).sg_github_state;
+    const stateData=readOAuthState(stateCookie);
+    const clearState=oauthStateCookie('github','',0);
+    const callbackState=url.searchParams.get('state');
+    if(!stateData||!callbackState||!safeEqual(stateData.state,callbackState)||url.searchParams.has('error')) {
+      res.setHeader('set-cookie',clearState);return redirectCustomer(res,{github_error:'cancelled'});
+    }
+    try {
+      if(!process.env.GITHUB_CLIENT_ID||!process.env.GITHUB_CLIENT_SECRET) throw new Error('GitHub OAuth is not configured');
+      const code=url.searchParams.get('code');if(!code||code.length>4096) throw new Error('Authorization code missing');
+      const configured=process.env.GITHUB_REDIRECT_URI;
+      const redirectUri=configured || new URL('/api/auth/github/callback',process.env.PUBLIC_APP_URL).toString();
+      const tokenResponse=await fetch('https://github.com/login/oauth/access_token',{method:'POST',headers:{accept:'application/json','content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({code,client_id:process.env.GITHUB_CLIENT_ID,client_secret:process.env.GITHUB_CLIENT_SECRET,redirect_uri:redirectUri,code_verifier:stateData.codeVerifier}),signal:AbortSignal.timeout(10000)});
+      if(!tokenResponse.ok) throw new Error('GitHub token exchange failed');
+      const tokenData=await tokenResponse.json();
+      if(typeof tokenData.access_token!=='string'||!tokenData.access_token) throw new Error('GitHub access token missing');
+      const headers={accept:'application/vnd.github+json',authorization:'Bearer '+tokenData.access_token,'x-github-api-version':'2022-11-28','user-agent':'SpendGuard-Cloud'};
+      const [profileResponse,emailsResponse]=await Promise.all([
+        fetch('https://api.github.com/user',{headers,signal:AbortSignal.timeout(10000)}),
+        fetch('https://api.github.com/user/emails',{headers,signal:AbortSignal.timeout(10000)})
+      ]);
+      if(!profileResponse.ok||!emailsResponse.ok) throw new Error('GitHub account details unavailable');
+      const profile=await profileResponse.json(),emails=await emailsResponse.json();
+      const primary=Array.isArray(emails)?emails.find(item=>item.primary===true&&item.verified===true):null;
+      const email=typeof primary?.email==='string'?primary.email.trim().toLowerCase():'';
+      if(!Number.isSafeInteger(profile.id)||profile.id<=0||!email||email.length>254||! /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('GitHub account has no verified primary email');
+      const inviteToken=typeof stateData.invite==='string'&&stateData.invite.length<=128?stateData.invite:null;
+      await completeOAuthLogin('github',{sub:String(profile.id),email},res,inviteToken);
+      return;
+    } catch(error) {
+      console.error('GitHub OAuth callback failed:',error.message);
+      res.setHeader('set-cookie',clearState);
+      return redirectCustomer(res,{github_error:'failed'});
     }
   }
   if(method==='POST' && p==='/api/auth/register') {

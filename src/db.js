@@ -13,13 +13,30 @@ export async function initDb() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified boolean NOT NULL DEFAULT true;
     CREATE TABLE IF NOT EXISTS oauth_identities (
       id bigserial PRIMARY KEY,
-      provider text NOT NULL CHECK (provider='google'),
+      provider text NOT NULL CHECK (provider IN ('google','github')),
       provider_user_id text NOT NULL,
       user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       created_at timestamptz NOT NULL DEFAULT now(),
       UNIQUE(provider,provider_user_id),
       UNIQUE(provider,user_id)
     );
+    DO $spendguard$
+    DECLARE provider_check_name text;
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='oauth_identities'::regclass AND contype='c'
+          AND pg_get_constraintdef(oid) LIKE '%github%'
+      ) THEN
+        SELECT conname INTO provider_check_name FROM pg_constraint
+        WHERE conrelid='oauth_identities'::regclass AND contype='c'
+          AND pg_get_constraintdef(oid) LIKE '%provider%';
+        IF provider_check_name IS NOT NULL THEN
+          EXECUTE format('ALTER TABLE oauth_identities DROP CONSTRAINT %I',provider_check_name);
+        END IF;
+        ALTER TABLE oauth_identities ADD CONSTRAINT oauth_identities_provider_check CHECK (provider IN ('google','github'));
+      END IF;
+    END $spendguard$;
     CREATE INDEX IF NOT EXISTS oauth_identities_user_idx ON oauth_identities(user_id);
     CREATE TABLE IF NOT EXISTS email_verification_tokens (
       token_hash text PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
