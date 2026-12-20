@@ -20,9 +20,18 @@ export function isCrossOriginMutation(req) {
   if (typeof origin !== 'string' || origin === 'null') return true;
 
   try {
-    const originHost = new URL(origin).host.toLowerCase();
+    const originUrl = new URL(origin);
     const requestHost = String(req.headers?.host || '').toLowerCase();
-    return !requestHost || originHost !== requestHost;
+    const forwardedProto = String(req.headers?.['x-forwarded-proto'] || '')
+      .split(',')
+      .map(value => value.trim().toLowerCase())
+      .filter(Boolean)
+      .at(-1);
+    const requestProtocol = forwardedProto
+      ? `${forwardedProto}:`
+      : (req.socket?.encrypted ? 'https:' : 'http:');
+    return !requestHost || originUrl.host.toLowerCase() !== requestHost ||
+      originUrl.protocol !== requestProtocol;
   } catch {
     return true;
   }
