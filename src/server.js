@@ -24,8 +24,8 @@ function safeEqual(a,b){ const x=Buffer.from(a||''); const y=Buffer.from(b||'');
 async function auth(req) {
   const token=parseCookies(req.headers.cookie).sg_session;
   if(!token) return null;
-  const r=await pool.query(`SELECT u.id,u.email,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()`,[tokenHash(token)]);
-  return r.rows[0]||null;
+  const r=await pool.query(`SELECT u.id,u.email,u.role,u.email_verified FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()`,[tokenHash(token)]);
+  return r.rows[0]?.email_verified ? r.rows[0] : null;
 }
 async function orgAccess(user, orgId) {
   if(!user || !orgId) return false;
@@ -72,10 +72,53 @@ async function route(req,res) {
   const p=url.pathname, method=req.method;
   if(method==='GET' && p==='/healthz') return json(res,200,{ok:true,service:'spendguard-cloud',mode:'demo'});
   if(method==='GET' && staticFile(res,p)) return;
+  if(method==='POST' && p==='/api/auth/register') {
+    const b=await body(req), email=requireText(b.email,254).toLowerCase();
+    const password=String(b.password||''), organizationName=requireText(b.organization_name,120);
+    if(!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return json(res,400,{error:'A valid email address is required'});
+    if(password.length<12 || password.length>256) return json(res,400,{error:'Password must be between 12 and 256 characters'});
+    if(!process.env.RESEND_API_KEY || !process.env.RESEND_FROM_EMAIL || !process.env.PUBLIC_APP_URL) return json(res,503,{error:'Email verification is not configured. Registration is temporarily unavailable.'});
+    const existing=await pool.query('SELECT 1 FROM users WHERE email=$1',[email]);
+    if(existing.rowCount) return json(res,409,{error:'An account with this email already exists. Please sign in.'});
+    const userId=crypto.randomUUID(), token=crypto.randomBytes(32).toString('base64url');
+    const passwordHash=await hashPassword(password), client=await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("INSERT INTO users(id,email,password_hash,role,email_verified) VALUES($1,$2,$3,'member',false)",[userId,email,passwordHash]);
+      await client.query('INSERT INTO email_verification_tokens(token_hash,user_id,organization_name,expires_at) VALUES($1,$2,$3,now()+interval \'30 minutes\')',[tokenHash(token),userId,organizationName]);
+      await client.query('COMMIT');
+    } catch(e) { await client.query('ROLLBACK'); if(e.code==='23505') return json(res,409,{error:'An account with this email already exists. Please sign in.'}); throw e; }
+    finally { client.release(); }
+    const verifyUrl=new URL('/customer/',process.env.PUBLIC_APP_URL); verifyUrl.searchParams.set('verify',token);
+    try {
+      const mail=await fetch('https://api.resend.com/emails',{method:'POST',headers:{authorization:`Bearer ${process.env.RESEND_API_KEY}`,'content-type':'application/json'},body:JSON.stringify({from:process.env.RESEND_FROM_EMAIL,to:[email],subject:'Verify your SpendGuard email',html:`<p>Confirm your email to finish creating your SpendGuard workspace.</p><p><a href="${verifyUrl.toString()}">Verify email</a></p><p>This link expires in 30 minutes. If you did not request this, ignore this message.</p>`,text:`Verify your SpendGuard email: ${verifyUrl.toString()}\nThis link expires in 30 minutes.`})});
+      if(!mail.ok) throw new Error('Email provider rejected verification message');
+    } catch(e) { await pool.query('DELETE FROM users WHERE id=$1 AND email_verified=false',[userId]); console.error('Verification email delivery failed'); return json(res,503,{error:'We could not send the verification email. Please try again later.'}); }
+    return json(res,202,{ok:true,verification_required:true,message:'Check your email for a verification link. It expires in 30 minutes.'});
+  }
+  if(method==='POST' && p==='/api/auth/verify-email') {
+    const b=await body(req), token=requireText(b.token,128), client=await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const found=await client.query(`SELECT t.user_id,t.organization_name,u.email FROM email_verification_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=$1 AND t.expires_at>now() AND u.email_verified=false FOR UPDATE OF t,u`,[tokenHash(token)]);
+      if(!found.rowCount) { await client.query('ROLLBACK'); return json(res,400,{error:'Verification link is invalid or expired. Please register again.'}); }
+      const item=found.rows[0], orgId=crypto.randomUUID(), session=crypto.randomBytes(32).toString('base64url');
+      await client.query('UPDATE users SET email_verified=true WHERE id=$1',[item.user_id]);
+      await client.query('INSERT INTO orgs(id,name,owner_id) VALUES($1,$2,$3)',[orgId,item.organization_name,item.user_id]);
+      await client.query("INSERT INTO memberships(org_id,user_id,role) VALUES($1,$2,'owner')",[orgId,item.user_id]);
+      await client.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'12 hours\')',[tokenHash(session),item.user_id]);
+      await client.query('DELETE FROM email_verification_tokens WHERE user_id=$1',[item.user_id]);
+      await client.query('INSERT INTO audit(org_id,actor_id,action,target_type,target_id,details) VALUES($1,$2,$3,$4,$5,$6)',[orgId,item.user_id,'organization.created','organization',orgId,JSON.stringify({name:item.organization_name,source:'verified_self_service_registration'})]);
+      await client.query('COMMIT');
+      res.writeHead(200,{'content-type':'application/json','set-cookie':`sg_session=${encodeURIComponent(session)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${process.env.NODE_ENV==='production'?'; Secure':''}`,'cache-control':'no-store'});
+      return res.end(JSON.stringify({ok:true,user:{id:item.user_id,email:item.email},organization:{id:orgId,name:item.organization_name,role:'owner'}}));
+    } catch(e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+  }
   if(method==='POST' && p==='/api/auth/login') {
     const b=await body(req), email=requireText(b.email,254).toLowerCase();
     const r=await pool.query('SELECT * FROM users WHERE email=$1',[email]);
     if(!r.rowCount || !(await verifyPassword(String(b.password||''),r.rows[0].password_hash))) return json(res,401,{error:'Invalid email or password'});
+    if(!r.rows[0].email_verified) return json(res,403,{error:'Please verify your email before signing in.'});
     const token=crypto.randomBytes(32).toString('base64url');
     await pool.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'12 hours\')',[tokenHash(token),r.rows[0].id]);
     res.writeHead(200,{'content-type':'application/json','set-cookie':`sg_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${process.env.NODE_ENV==='production'?'; Secure':''}`,'cache-control':'no-store'});
@@ -184,6 +227,37 @@ async function route(req,res) {
     return json(res,200,updated.rows[0]);
   }
 
+  if(method==='POST' && (m=p.match(/^\/api\/orgs\/([0-9a-f-]+)\/invitations$/))) {
+    const orgId=m[1], b=await body(req);
+    if(!(await orgManageAccess(user,orgId))) return json(res,404,{error:'Organization not found'});
+    const email=requireText(b.email,254).toLowerCase(), role=String(b.role||'viewer');
+    if(!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return json(res,400,{error:'A valid email address is required'});
+    if(!['admin','finance','security','viewer'].includes(role)) return json(res,400,{error:'Invalid invitation role'});
+    if(!process.env.RESEND_API_KEY || !process.env.RESEND_FROM_EMAIL || !process.env.PUBLIC_APP_URL) return json(res,503,{error:'Invitation email delivery is not configured.'});
+    const token=crypto.randomBytes(32).toString('base64url'), id=crypto.randomUUID();
+    const inviteUrl=new URL('/customer/',process.env.PUBLIC_APP_URL); inviteUrl.searchParams.set('invite',token);
+    await pool.query(`INSERT INTO organization_invitations(id,org_id,email,role,token_hash,invited_by,expires_at) VALUES($1,$2,$3,$4,$5,$6,now()+interval '7 days')`,[id,orgId,email,role,tokenHash(token),user.id]);
+    try {
+      const mail=await fetch('https://api.resend.com/emails',{method:'POST',headers:{authorization:`Bearer ${process.env.RESEND_API_KEY}`,'content-type':'application/json'},body:JSON.stringify({from:process.env.RESEND_FROM_EMAIL,to:[email],subject:'You are invited to SpendGuard',html:`<p>You have been invited to join an organization in SpendGuard.</p><p><a href="${inviteUrl.toString()}">Accept invitation</a></p><p>This link expires in 7 days.</p>`,text:`Accept your SpendGuard invitation: ${inviteUrl.toString()}\nThis link expires in 7 days.`})});
+      if(!mail.ok) throw new Error('Email provider rejected invitation');
+    } catch(e) { await pool.query('DELETE FROM organization_invitations WHERE id=$1',[id]); console.error('Invitation email delivery failed'); return json(res,503,{error:'Invitation email could not be sent. No invitation was created.'}); }
+    await audit(orgId,user.id,'organization.invitation_created','invitation',id,{email,role});
+    return json(res,201,{id,email,role,expires_in_days:7,message:'Invitation email sent.'});
+  }
+  if(method==='POST' && p==='/api/invitations/accept') {
+    const b=await body(req), token=requireText(b.token,128), client=await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const found=await client.query(`SELECT i.id,i.org_id,i.email,i.role,o.name AS org_name FROM organization_invitations i JOIN orgs o ON o.id=i.org_id WHERE i.token_hash=$1 AND i.accepted_at IS NULL AND i.expires_at>now() FOR UPDATE OF i`,[tokenHash(token)]);
+      if(!user.email_verified || !found.rowCount || found.rows[0].email.toLowerCase()!==user.email.toLowerCase()) { await client.query('ROLLBACK'); return json(res,400,{error:'Invitation is invalid, expired, already used, or belongs to another verified email'}); }
+      const invite=found.rows[0];
+      await client.query('INSERT INTO memberships(org_id,user_id,role) VALUES($1,$2,$3) ON CONFLICT(org_id,user_id) DO NOTHING',[invite.org_id,user.id,invite.role]);
+      await client.query('UPDATE organization_invitations SET accepted_at=now(),accepted_by=$2 WHERE id=$1',[invite.id,user.id]);
+      await client.query('INSERT INTO audit(org_id,actor_id,action,target_type,target_id,details) VALUES($1,$2,$3,$4,$5,$6)',[invite.org_id,user.id,'organization.invitation_accepted','invitation',invite.id,JSON.stringify({role:invite.role})]);
+      await client.query('COMMIT');
+      return json(res,200,{ok:true,organization:{id:invite.org_id,name:invite.org_name,role:invite.role}});
+    } catch(e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+  }
   const orgId=url.searchParams.get('org_id') || (p.match(/^\/api\/orgs\/([^/]+)/)?.[1] ?? null);
   if(orgId && !(await orgAccess(user,orgId))) return json(res,403,{error:'Organization access denied'});
   if(method==='GET' && p==='/api/overview') {
@@ -375,7 +449,7 @@ async function route(req,res) {
 const server=http.createServer(async(req,res)=>{
   try {
     if (isCrossOriginMutation(req)) return json(res,403,{error:'Cross-origin request blocked'});
-    if (req.method==='POST' && req.url?.split('?')[0]==='/api/auth/login') {
+    if (req.method==='POST' && ['/api/auth/login','/api/auth/register'].includes(req.url?.split('?')[0])) {
       const limit=loginRateLimiter.consume(loginRateLimitKey(req));
       if (!limit.allowed) {
         res.setHeader('retry-after',String(limit.retryAfterSeconds));

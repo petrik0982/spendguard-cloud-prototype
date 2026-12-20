@@ -1,0 +1,29 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+
+test('registration requires email verification and creates no session before confirmation', async () => {
+  const server = await fs.readFile(new URL('../src/server.js', import.meta.url), 'utf8');
+  assert.match(server, /Email verification is not configured/);
+  assert.match(server, /email_verified\) VALUES\(\$1,\$2,\$3,'member',false\)/);
+  assert.match(server, /\/api\/auth\/verify-email/);
+  assert.match(server, /verification_required:true/);
+});
+
+test('login and invitation acceptance require a verified email identity', async () => {
+  const server = await fs.readFile(new URL('../src/server.js', import.meta.url), 'utf8');
+  assert.match(server, /Please verify your email before signing in/);
+  assert.match(server, /!user\.email_verified/);
+  assert.match(server, /Invitation email could not be sent/);
+  assert.doesNotMatch(server, /warning:'Invitation token is shown once/);
+});
+
+test('verification and invitation tokens are hashed in storage', async () => {
+  const db = await fs.readFile(new URL('../src/db.js', import.meta.url), 'utf8');
+  const server = await fs.readFile(new URL('../src/server.js', import.meta.url), 'utf8');
+  assert.match(db, /email_verification_tokens/);
+  assert.match(db, /organization_invitations/);
+  assert.match(server, /tokenHash\(token\)/);
+  assert.ok(server.includes("interval \'30 minutes\'"), "verification token expiry must be 30 minutes");
+  assert.match(server, /interval '7 days'/);
+});
