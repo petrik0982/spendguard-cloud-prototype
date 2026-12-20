@@ -53,8 +53,8 @@ async function finishAuthentication(){
   render('overview');
 }
 async function bootCustomerAuth(){
-  const params=new URLSearchParams(location.search),verify=params.get('verify'),invite=params.get('invite'),google=params.get('google');
-  if(google==='success'&&!invite){history.replaceState({},'',location.pathname);}
+  const params=new URLSearchParams(location.search),verify=params.get('verify'),invite=params.get('invite'),google=params.get('google'),github=params.get('github');
+  if((google==='success'||github==='success')&&!invite){history.replaceState({},'',location.pathname);}
   if(verify){$('#content').innerHTML='<section class="auth-shell"><div class="auth-card"><h1>Verifying your email…</h1><p class="auth-message">Please wait while we securely activate your workspace.</p></div></section>';try{await authApi('/api/auth/verify-email',{token:verify});history.replaceState({},'',location.pathname);await finishAuthentication();}catch(error){authScreen(error.message,Boolean(invite));}return;}
   let session;
   try { session=await fetch('/api/me',{credentials:'same-origin',cache:'no-store'}); }
