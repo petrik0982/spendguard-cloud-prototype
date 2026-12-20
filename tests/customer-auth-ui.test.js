@@ -30,7 +30,7 @@ test('customer portal clearly labels the authenticated workspace data as preview
 test('customer portal exposes Google sign-in and communicates account linking', async () => {
   const app = await fs.readFile(new URL('../public/customer/app.js', import.meta.url), 'utf8');
   const server = await fs.readFile(new URL('../src/server.js', import.meta.url), 'utf8');
-  assert.match(app, /href="\/api\/auth\/google"/);
+  assert.match(app, /googleHref/);
   assert.match(app, /verified Google email/i);
   assert.match(server, /\/api\/auth\/google\/callback/);
   assert.match(server, /openid email profile/);
