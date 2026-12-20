@@ -31,7 +31,7 @@ test('My agents view loads organization-scoped live agents from the authenticate
   assert.match(app, /fetch\('\/api\/agents'/);
   assert.match(app, /credentials:'same-origin',cache:'no-store'/);
   assert.match(app, /async function loadAgents\(\)/);
-  assert.match(app, /escapeAuthText\(agent\.name/);
+  assert.match(app, /escapeAuthText\\(a\\.name/);
   assert.match(server, /if\(method==='GET' && p==='\/api\/agents'\)/);
   assert.match(server, /WHERE a\.org_id=ANY\(\$1::uuid\[\]\)/);
 });
