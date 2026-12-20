@@ -32,7 +32,7 @@ test('verification and invitation tokens are hashed in storage', async () => {
 test('Google OAuth identity state preserves invitation through the provider redirect', async () => {
   const server = await fs.readFile(new URL('../src/server.js', import.meta.url), 'utf8');
   assert.match(server, /invite:invite&&invite\.length<=128\?invite:null/);
-  assert.match(server, /completeGoogleLogin\(identity,res,inviteToken\)/);
+  assert.match(server, /completeOAuthLogin\('google',identity,res,inviteToken\)/);
   assert.match(server, /searchParams\.set\('invite',inviteToken\)/);
   assert.match(server, /set-cookie':cookies/);
 });
