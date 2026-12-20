@@ -13,3 +13,5 @@ body:not(.authenticated) .sidebar,body:not(.authenticated) .topbar,body:not(.aut
 body:not(.authenticated) .main{width:100%;min-height:100vh;display:grid;place-items:center}
 body:not(.authenticated) .content{width:100%;min-height:100vh;display:grid;place-items:center;padding:24px}
 body:not(.authenticated) .auth-shell{width:100%;min-height:calc(100vh - 48px)}
+
+.github-auth-button{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:12px;border:1px solid #39445c;border-radius:8px;background:#171e30;color:#f1f3fa;text-decoration:none;font:700 12px 'DM Sans';margin-top:10px}.github-auth-button span{font:800 16px Arial;color:#f1f3fa}.github-auth-button:hover{background:#222b40}.oauth-buttons{display:grid;gap:0}
