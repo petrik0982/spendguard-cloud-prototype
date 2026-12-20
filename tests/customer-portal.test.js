@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+
+test('customer workspace preview has customer-facing navigation', async () => {
+  const html = await fs.readFile(new URL('../public/customer/index.html', import.meta.url), 'utf8');
+  for (const label of ['Overview', 'My agents', 'Wallets', 'Spending limits', 'Payment rules', 'Transactions', 'Security center', 'Team', 'Billing & plan', 'Settings']) {
+    assert.ok(html.includes(label), `missing customer section: ${label}`);
+  }
+});
+
+test('customer preview labels illustrative data and local enforcement boundary', async () => {
+  const app = await fs.readFile(new URL('../public/customer/app.js', import.meta.url), 'utf8');
+  assert.match(app, /illustrative sample content/i);
+  assert.match(app, /Enforcement stays local/i);
+  assert.match(app, /Guard status unknown/i);
+});
+
+test('server serves customer workspace assets without changing existing root routes', async () => {
+  const server = await fs.readFile(new URL('../src/server.js', import.meta.url), 'utf8');
+  for (const route of ['/customer/', '/customer/index.html', '/customer/app.js', '/customer/style.css']) {
+    assert.ok(server.includes(route), `missing static route: ${route}`);
+  }
+  assert.match(server, /'\/':'index.html'/);
+});

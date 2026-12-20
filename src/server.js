@@ -56,7 +56,11 @@ function staticFile(res, pathname) {
     '/mockup/':'mockup/index.html',
     '/mockup/index.html':'mockup/index.html',
     '/mockup/app.js':'mockup/app.js',
-    '/mockup/style.css':'mockup/style.css'
+    '/mockup/style.css':'mockup/style.css',
+    '/customer/':'customer/index.html',
+    '/customer/index.html':'customer/index.html',
+    '/customer/app.js':'customer/app.js',
+    '/customer/style.css':'customer/style.css'
   };
   const file=map[pathname]; if(!file) return false;
   const ext=path.extname(file); res.writeHead(200,{'content-type':ext==='.html'?'text/html; charset=utf-8':ext==='.js'?'text/javascript; charset=utf-8':'text/css; charset=utf-8','cache-control':'no-cache'});
