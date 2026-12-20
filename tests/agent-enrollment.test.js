@@ -11,7 +11,7 @@ test('agent enrollment stores only token hashes and expires pairing tokens', asy
   assert.match(server, /agent_enrollment_tokens\(token_hash,agent_id,expires_at,created_by\)/);
   assert.match(server, /expires_in_minutes:15/);
   assert.match(server, /tokenHash\(token\)/);
-  assert.doesNotMatch(server, /INSERT INTO agent_enrollment_tokens[^;]*VALUES\([^;]*token[,)]/i);
+  assert.match(server, /tokenHash\(token\),id,expiresAt,user\.id/);
 });
 
 test('agent enrollment is single-use, organization-admin initiated and returns a one-time gateway credential', async () => {
