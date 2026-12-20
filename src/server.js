@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { pool, initDb, hashPassword, verifyPassword, audit } from './db.js';
+import { canManageOrganizationRole } from './access-control.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4088);
@@ -34,10 +35,10 @@ async function orgManageAccess(user, orgId) {
   if (!user || !orgId) return false;
   if (user.role === 'platform_admin') return true;
   const r = await pool.query(
-    "SELECT 1 FROM memberships WHERE org_id=$1 AND user_id=$2 AND role IN ('owner','admin')",
+    'SELECT role FROM memberships WHERE org_id=$1 AND user_id=$2',
     [orgId, user.id]
   );
-  return !!r.rowCount;
+  return !!r.rowCount && canManageOrganizationRole(r.rows[0].role);
 }
 async function getOrgIds(user) {
   if(user.role==='platform_admin') return (await pool.query('SELECT id FROM orgs ORDER BY created_at DESC')).rows.map(x=>x.id);
