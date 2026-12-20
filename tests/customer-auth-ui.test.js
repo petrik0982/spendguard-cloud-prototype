@@ -2,14 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 
-test('customer portal exposes email sign-in and registration', async () => {
+test('customer portal exposes Google and GitHub sign-in while email registration is unavailable', async () => {
   const app = await fs.readFile(new URL('../public/customer/app.js', import.meta.url), 'utf8');
-  assert.match(app, /\/api\/auth\/login/);
-  assert.match(app, /\/api\/auth\/register/);
+  assert.match(app, /Continue with Google/);
+  assert.match(app, /Continue with GitHub/);
   assert.match(app, /\/api\/auth\/verify-email/);
   assert.match(app, /\/api\/invitations\/accept/);
-  assert.match(app, /data-auth-mode="register"/);
-  assert.match(app, /autocomplete="email"/);
+  assert.doesNotMatch(app, /id="auth-form"/);
 });
 
 test('customer portal keeps invitation acceptance tied to authenticated session', async () => {
