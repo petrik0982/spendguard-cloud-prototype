@@ -59,4 +59,4 @@ jobs:
             -o BatchMode=yes \
             -o StrictHostKeyChecking=yes \
             -o ConnectTimeout=15 \
-            deploy@77.216.244.63
+            deploy@77.216.244.63 "$GITHUB_SHA"
