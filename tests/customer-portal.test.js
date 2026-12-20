@@ -23,3 +23,15 @@ test('server serves customer workspace assets without changing existing root rou
   }
   assert.match(server, /'\/':'index.html'/);
 });
+
+
+test('My agents view loads organization-scoped live agents from the authenticated API', async () => {
+  const app = await fs.readFile(new URL('../public/customer/app.js', import.meta.url), 'utf8');
+  const server = await fs.readFile(new URL('../src/server.js', import.meta.url), 'utf8');
+  assert.match(app, /fetch\('\/api\/agents'/);
+  assert.match(app, /credentials:'same-origin',cache:'no-store'/);
+  assert.match(app, /async function loadAgents\(\)/);
+  assert.match(app, /escapeAuthText\(agent\.name/);
+  assert.match(server, /if\(method==='GET' && p==='\/api\/agents'\)/);
+  assert.match(server, /WHERE a\.org_id=ANY\(\$1::uuid\[\]\)/);
+});
