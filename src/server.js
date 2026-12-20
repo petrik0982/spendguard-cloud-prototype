@@ -4,11 +4,13 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { pool, initDb, hashPassword, verifyPassword, audit } from './db.js';
+import { createLoginRateLimiter, isCrossOriginMutation, loginRateLimitKey } from './security.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4088);
 const SESSION_SECRET = process.env.SESSION_SECRET || '';
 if (SESSION_SECRET.length < 32) throw new Error('SESSION_SECRET must be at least 32 characters');
+const loginRateLimiter = createLoginRateLimiter();
 
 const json = (res, status, data) => { res.writeHead(status, {'content-type':'application/json; charset=utf-8','cache-control':'no-store'}); res.end(JSON.stringify(data)); };
 const parseCookies = s => Object.fromEntries((s || '').split(';').map(x => x.trim()).filter(Boolean).map(x => { const i = x.indexOf('='); return i < 0 ? null : [x.slice(0, i), decodeURIComponent(x.slice(i + 1))]; }).filter(Boolean));
@@ -357,7 +359,17 @@ async function route(req,res) {
   return json(res,404,{error:'Not found'});
 }
 const server=http.createServer(async(req,res)=>{
-  try { await route(req,res); }
+  try {
+    if (isCrossOriginMutation(req)) return json(res,403,{error:'Cross-origin request blocked'});
+    if (req.method==='POST' && req.url?.split('?')[0]==='/api/auth/login') {
+      const limit=loginRateLimiter.consume(loginRateLimitKey(req));
+      if (!limit.allowed) {
+        res.setHeader('retry-after',String(limit.retryAfterSeconds));
+        return json(res,429,{error:'Too many login attempts. Try again later.'});
+      }
+    }
+    await route(req,res);
+  }
   catch(e){ console.error(e); if(!res.headersSent) json(res,400,{error:e.message||'Request failed'}); else res.destroy(); }
 });
 await initDb();
