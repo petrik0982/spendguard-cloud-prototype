@@ -7,8 +7,22 @@ export async function initDb() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
       id uuid PRIMARY KEY, email text UNIQUE NOT NULL, password_hash text NOT NULL,
-      role text NOT NULL DEFAULT 'member', created_at timestamptz NOT NULL DEFAULT now()
+      role text NOT NULL DEFAULT 'member', email_verified boolean NOT NULL DEFAULT true,
+      created_at timestamptz NOT NULL DEFAULT now()
     );
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified boolean NOT NULL DEFAULT true;
+    CREATE TABLE IF NOT EXISTS email_verification_tokens (
+      token_hash text PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      organization_name text NOT NULL, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS email_verification_user_idx ON email_verification_tokens(user_id);
+    CREATE TABLE IF NOT EXISTS organization_invitations (
+      id uuid PRIMARY KEY, org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+      email text NOT NULL, role text NOT NULL, token_hash text UNIQUE NOT NULL,
+      invited_by uuid NOT NULL REFERENCES users(id), expires_at timestamptz NOT NULL,
+      accepted_at timestamptz, accepted_by uuid REFERENCES users(id), created_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS organization_invitations_org_idx ON organization_invitations(org_id,created_at DESC);
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash text PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
