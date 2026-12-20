@@ -20,7 +20,7 @@ export async function initDb() {
       UNIQUE(provider,provider_user_id),
       UNIQUE(provider,user_id)
     );
-    DO $
+    DO $spendguard$
     DECLARE provider_check_name text;
     BEGIN
       IF NOT EXISTS (
@@ -36,7 +36,7 @@ export async function initDb() {
         END IF;
         ALTER TABLE oauth_identities ADD CONSTRAINT oauth_identities_provider_check CHECK (provider IN ('google','github'));
       END IF;
-    END $;
+    END $spendguard$;
     CREATE INDEX IF NOT EXISTS oauth_identities_user_idx ON oauth_identities(user_id);
     CREATE TABLE IF NOT EXISTS email_verification_tokens (
       token_hash text PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
