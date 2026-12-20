@@ -172,6 +172,7 @@ async function route(req,res) {
   const url=new URL(req.url,`http://${req.headers.host||'localhost'}`);
   const p=url.pathname, method=req.method;
   if(method==='GET' && p==='/healthz') return json(res,200,{ok:true,service:'spendguard-cloud',mode:'demo'});
+  if(method==='GET' && p==='/customer') { res.writeHead(308,{'location':'/customer/','cache-control':'no-store'}); return res.end(); }
   if(method==='GET' && staticFile(res,p)) return;
 
   if(method==='GET' && p==='/api/auth/google') {
